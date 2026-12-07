@@ -1,4 +1,4 @@
-FROM gcr.io/oss-fuzz-base/base-builder-jvm@sha256:bd13a763de1a0fb22099442094e7e0049657a8c47f01e9d7af8bb849e0ad4699
+FROM gcr.io/oss-fuzz-base/base-builder-jvm@sha256:576d8a553c8c4b4fc5c31228bced79c3f0550877644024837258ae03ad064ac6
 
 # The base image ships an old OpenJDK, but Scala 3.10 and the dependencies need
 # JDK 21. Install Amazon Corretto 21 for the build; build.sh copies it next to
