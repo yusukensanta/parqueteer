@@ -118,7 +118,7 @@ lazy val root = (project in file("."))
       val awsSdkVersion              = "2.57.8"
       val googleCloudStorageVersion  = "2.76.0"
       val azureStorageVersion        = "12.36.0"
-      val azureIdentityVersion       = "1.19.0"
+      val azureIdentityVersion       = "1.19.1"
       val hadoopVersion              = "3.5.0"
       val gcsConnectorVersion        = "4.0.9"
 
