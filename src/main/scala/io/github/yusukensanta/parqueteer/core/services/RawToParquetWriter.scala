@@ -15,7 +15,14 @@ private[services] class RawToParquetWriter(
     repository: ParquetRepository,
     streamWrite: StreamWriteSupport
 ):
-  import streamWrite.{abortOnReadError, buildExplicitSchema, handleStreamWriteResult, projectRow}
+
+  import streamWrite.{
+    abortOnReadError,
+    buildExplicitSchema,
+    handleStreamWriteResult,
+    projectRow,
+    refuseExistingOutput
+  }
 
   def writeFile(
       path: String,
@@ -25,9 +32,16 @@ private[services] class RawToParquetWriter(
   ): Either[ParqueteerError, Unit] =
     for
       location <- parseLocation(path)
-      _        <- repository
-        .writeContent(location, data, schema, writeConfig)
-        .toParqueteerError
+      _        <- refuseExistingOutput(location)
+      // Same failure handling as the streaming paths: a row that fails
+      // mid-write (e.g. a value the explicit schema can't coerce) still lets
+      // the writer close and emit a footer, leaving a valid-looking but
+      // truncated file — delete it, unless the failure was the output already
+      // existing (that file isn't ours to remove).
+      _ <- handleStreamWriteResult(
+        location,
+        repository.writeContent(location, data, schema, writeConfig).map(_ => data.size.toLong)
+      )
     yield ()
 
   def readDataFile(
@@ -115,6 +129,7 @@ private[services] class RawToParquetWriter(
       DataFileReader.withRows(inputFormat, inputPath, maxRows)(f)
     for
       outputLocation <- parseLocation(outputPath)
+      _              <- refuseExistingOutput(outputLocation)
       // With --schema the inference pass is skipped: one read of the input.
       schema <- explicitSchema
         .map(Right(_))
@@ -228,6 +243,7 @@ private[services] class RawToParquetWriter(
 
     for
       outputLocation <- parseLocation(outputPath)
+      _              <- refuseExistingOutput(outputLocation)
       // With --schema there is no inference pass: rows are written as-is and
       // checked against the declared schema (unknown column / missing
       // required column / uncoercible value fail the write).

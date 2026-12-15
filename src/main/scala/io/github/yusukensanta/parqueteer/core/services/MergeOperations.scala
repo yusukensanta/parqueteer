@@ -17,7 +17,14 @@ private[services] class MergeOperations(
     repository: ParquetRepository,
     streamWrite: StreamWriteSupport
 ):
-  import streamWrite.{abortOnReadError, buildExplicitSchema, handleStreamWriteResult, projectRow}
+
+  import streamWrite.{
+    abortOnReadError,
+    buildExplicitSchema,
+    handleStreamWriteResult,
+    projectRow,
+    refuseExistingOutput
+  }
 
   def mergeFiles(
       inputPaths: List[String],
@@ -40,6 +47,7 @@ private[services] class MergeOperations(
         schemas        <- readAllSchemas(inputLocations)
         mergedFields   <- SchemaReconciler.reconcile(schemas, inputPaths, schemaMode)
         outputLocation <- parseLocation(outputPath)
+        _              <- refuseExistingOutput(outputLocation)
         count          <- streamMerge(
           inputLocations,
           inputPaths,
@@ -139,6 +147,7 @@ private[services] class MergeOperations(
     for
       inputLocation  <- parseLocation(inputPath)
       outputLocation <- parseLocation(outputPath)
+      _              <- refuseExistingOutput(outputLocation)
       schemaFields   <- repository
         .readSchemaFields(ParquetFile(inputLocation))
         .toParqueteerError

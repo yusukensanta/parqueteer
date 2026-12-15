@@ -520,6 +520,17 @@ class HadoopParquetRepository(
       result
     }
 
+  override def outputExists(location: StorageLocation): Try[Boolean] =
+    location match
+      case LocalPath(p) => Try(java.nio.file.Files.exists(java.nio.file.Paths.get(p)))
+      case _            =>
+        withHadoopConfig(location) { hadoopConfig =>
+          Try {
+            val path = new HadoopPath(location.path)
+            path.getFileSystem(hadoopConfig).exists(path)
+          }
+        }
+
   def readStats(file: ParquetFile): Try[FileStats] =
     withHadoopConfig(file.location) { hadoopConfig =>
       Try {

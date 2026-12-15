@@ -165,6 +165,35 @@ class WriteSchemaContractTest extends AnyFlatSpec with Matchers:
     silently(WriteCommands.executeWrite(service, cmd, quiet)) shouldBe 2
   }
 
+  it should "leave no truncated output when a buffered (JSON array) row fails mid-write" in {
+    val dir = tempDir()
+    val out = dir.resolve("out.parquet")
+    // Row 1 is valid and reaches the writer before row 2 fails to convert, so
+    // the writer has already created the file when the error surfaces.
+    val cmd = WriteCommand(
+      file(dir, "in.json", """[{"id": 1, "name": "ok"}, {"id": "one"}]"""),
+      out.toString,
+      inputFormat = InputFormat.Json,
+      schemaFile = Some(file(dir, "c.json", contract))
+    )
+    silently(WriteCommands.executeWrite(service, cmd, quiet)) shouldBe 2
+    Files.exists(out) shouldBe false
+  }
+
+  it should "not touch an existing output file when a buffered write is refused" in {
+    val dir      = tempDir()
+    val existing = file(dir, "out.parquet", "not mine to delete")
+    val cmd      = WriteCommand(
+      file(dir, "in.json", """[{"id": 1}]"""),
+      existing,
+      inputFormat = InputFormat.Json,
+      schemaFile = Some(file(dir, "c.json", contract))
+    )
+    // 8 = OutputExists, the same code the streaming write paths return.
+    silently(WriteCommands.executeWrite(service, cmd, quiet)) shouldBe 8
+    Files.readString(Path.of(existing)) shouldBe "not mine to delete"
+  }
+
   it should "apply the contract to every file of a multi-file write" in {
     val dir = tempDir()
     val a   = file(dir, "a.ndjson", """{"id": 1, "name": "a"}""" + "\n")
