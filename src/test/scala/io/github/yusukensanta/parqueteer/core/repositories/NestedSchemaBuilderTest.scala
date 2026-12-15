@@ -93,7 +93,7 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
     typeOf("l") shouldBe Some("LIST<INT32>")
     typeOf("legacy") shouldBe Some("LIST<STRUCT<x:INT32>>")
     typeOf("twoLevel") shouldBe Some("LIST<INT32>")
-    typeOf("nestedRepeated") shouldBe Some("LIST<LIST<INT32>>")
+    typeOf("nestedRepeated") shouldBe Some("LIST<STRUCT<c:LIST<INT32>>>")
     typeOf("withRepeated") shouldBe None
     List("m", "r", "sm").foreach(typeOf(_) shouldBe None)
   }

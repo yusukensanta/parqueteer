@@ -111,7 +111,8 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       val d = g.addGroup("d")
       d.addGroup("list").append("x", 4).append("y", "p")
       d.addGroup("list").append("x", 5)
-      // Spec rule 3: a repeated group whose one field is repeated is the element.
+      // Spec rule 3: a repeated group whose one field is repeated is the
+      // element, a struct holding that field as a list: [{"c":[1,2]},{"c":[3]}].
       val e = g.addGroup("e")
       e.addGroup("b").append("c", 1).append("c", 2)
       e.addGroup("b").append("c", 3)
@@ -142,7 +143,12 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
         struct("x" -> CellValue.I32(5), "y" -> CellValue.Null)
       )
     ),
-    "e" -> listOfLists,
+    "e" -> CellValue.Arr(
+      Vector(
+        struct("c" -> CellValue.Arr(Vector(CellValue.I32(1), CellValue.I32(2)))),
+        struct("c" -> CellValue.Arr(Vector(CellValue.I32(3))))
+      )
+    ),
     "f" -> listOfLists
   )
 
@@ -160,7 +166,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       .readContent(ParquetFile(LocalPath(path)), ReadConfig(columns = Some(List("e"))))
       .get
       .rows
-      .head shouldBe Map("e" -> listOfLists)
+      .head shouldBe Map("e" -> legacyExpected("e"))
   }
 
   it should "have write types, so convert copies them as standard lists" in {
@@ -173,7 +179,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       "b" -> "LIST<STRUCT<x:INT32>>",
       "c" -> "LIST<STRUCT<x:INT32>>",
       "d" -> "LIST<STRUCT<x:INT32,y:STRING>>",
-      "e" -> "LIST<LIST<INT32>>",
+      "e" -> "LIST<STRUCT<c:LIST<INT32>>>",
       "f" -> "LIST<LIST<INT32>>"
     )
     val out = Files.createTempFile("parqueteer_legacy_copy_", ".parquet").toFile
@@ -190,7 +196,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       "LIST<STRUCT<x:INT32>>",
       "LIST<STRUCT<x:INT32>>",
       "LIST<STRUCT<x:INT32,y:STRING>>",
-      "LIST<LIST<INT32>>",
+      "LIST<STRUCT<c:LIST<INT32>>>",
       "LIST<LIST<INT32>>"
     )
     service
@@ -201,7 +207,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       .get
       .columns
       .map(_.name) should contain(
-      "e.list.element.list.element"
+      "e.list.element.c.list.element"
     )
     repo
       .readContent(ParquetFile(LocalPath(out.getAbsolutePath)), ReadConfig())

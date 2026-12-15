@@ -110,7 +110,7 @@ private[repositories] object ParquetSchemaBuilder:
    *   - a repeated primitive is itself the element (2-level list);
    *   - a repeated group with more than one field is itself the element (a struct);
    *   - a repeated group whose one field is itself repeated is the element,
-   *     a list of that field's values (see implicitListElement);
+   *     a struct holding that field as a list (see implicitListElement);
    *   - a repeated group with one field named `array` or `<name>_tuple` is
    *     itself the element (a struct);
    *   - otherwise the repeated group's one field is the element (3-level).
@@ -133,9 +133,10 @@ private[repositories] object ParquetSchemaBuilder:
 
   /**
    * For an unannotated group whose only field is repeated (spec rule 3's
-   * element, e.g. `repeated group b { repeated int32 c; }`), that field: the
-   * group's value is the list of the field's values. Only meaningful for a
-   * group that is a legacy list's element.
+   * element, e.g. `repeated group b { repeated int32 c; }`), that field. The
+   * group is a struct and the field, a repeated field outside a LIST, is a
+   * list of its values: `{"c": [1, 2]}`. Only used for a legacy list's
+   * element.
    */
   private[repositories] def implicitListElement(group: GroupType): Option[Type] =
     Option.when(
@@ -145,8 +146,9 @@ private[repositories] object ParquetSchemaBuilder:
 
   /**
    * The file schema with each spec-rule-3 list element (see
-   * implicitListElement) annotated as a LIST, so parquet4s reads its values
-   * as a list instead of keeping only the last one. Physically identical, so
+   * implicitListElement) annotated as a LIST, so parquet4s collects its
+   * repeated field's values instead of keeping only the last one (the
+   * decoder turns them back into the struct). Physically identical, so
    * usable as a requested schema. None when no such element exists.
    */
   private[repositories] def withImplicitListsAnnotated(schema: MessageType): Option[MessageType] =
@@ -191,12 +193,16 @@ private[repositories] object ParquetSchemaBuilder:
     if t.isRepetition(Type.Repetition.REPEATED) then None else writableShapeOf(t)
 
   // A legacy list's element is its repeated field itself, written back as a
-  // standard list element; a group whose one field is repeated is a list.
+  // standard list element; in a group whose one field is repeated, that
+  // field is written as a standard LIST.
   private def writableElementOf(t: Type): Option[TypeExpr] =
     if !t.isPrimitive then
       implicitListElement(t.asGroupType) match
-        case Some(inner) => writableElementOf(inner).map(TypeExpr.ListOf(_))
-        case None        => writableShapeOf(t)
+        case Some(inner) =>
+          writableElementOf(inner).map(e =>
+            TypeExpr.Struct(List(inner.getName -> TypeExpr.ListOf(e)))
+          )
+        case None => writableShapeOf(t)
     else writableShapeOf(t)
 
   // As writableTypeOf, without the repetition check.

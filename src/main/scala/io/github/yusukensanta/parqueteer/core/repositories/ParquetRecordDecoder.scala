@@ -272,12 +272,19 @@ private[repositories] object ParquetRecordDecoder:
           case (list: ListParquetRecord, Some(elementType)) if isListGroup(group) =>
             val legacy = elementType eq group.getType(0)
             CellValue.Arr(list.iterator.map(decodeNested(_, elementType, legacy)).toVector)
-          // A legacy list element that is a list of its one repeated field;
-          // read with withImplicitListsAnnotated, so its values arrive as a list.
+          // A legacy list element whose one field is repeated (spec rule 3): a
+          // struct holding that field's values as a list. Read with
+          // withImplicitListsAnnotated, so the values arrive as a list.
           case (list: ListParquetRecord, _)
               if asElement && ParquetSchemaBuilder.implicitListElement(group).isDefined =>
             val inner = ParquetSchemaBuilder.implicitListElement(group).get
-            CellValue.Arr(list.iterator.map(decodeNested(_, inner, asElement = true)).toVector)
+            CellValue.Struct(
+              scala.collection.immutable.VectorMap(
+                inner.getName -> CellValue.Arr(
+                  list.iterator.map(decodeNested(_, inner, asElement = true)).toVector
+                )
+              )
+            )
           case (record: RowParquetRecord, _) if isStructGroup(group, asElement) =>
             val byName = record.iterator.toMap
             CellValue.Struct(
@@ -294,6 +301,7 @@ private[repositories] object ParquetRecordDecoder:
           case _ =>
             warnUndecodable(group.getName)
             CellValue.Null
+        end match
 
   private def warnUndecodable(name: String): Unit =
     if warnedVariants.add(s"nested:$name") then
@@ -401,7 +409,8 @@ private[repositories] object ParquetRecordDecoder:
       end match
 
   // Value `r` of a repeated field that is a legacy list's element: a
-  // primitive, a list of its group's one repeated field, or a struct.
+  // primitive, a list, or a struct (a struct whose one field is repeated
+  // holds that field's values as a list).
   private def decodeRepeatedValue(group: Group, i: Int, r: Int, elementType: Type): CellValue =
     if elementType.isPrimitive then decodePrimitiveAt(group, i, r, elementType.asPrimitiveType)
     else
@@ -409,8 +418,14 @@ private[repositories] object ParquetRecordDecoder:
       val gType = elementType.asGroupType
       ParquetSchemaBuilder.implicitListElement(gType) match
         case Some(inner) =>
-          CellValue.Arr(
-            Vector.tabulate(g.getFieldRepetitionCount(0))(j => decodeRepeatedValue(g, 0, j, inner))
+          CellValue.Struct(
+            scala.collection.immutable.VectorMap(
+              inner.getName -> CellValue.Arr(
+                Vector.tabulate(g.getFieldRepetitionCount(0))(j =>
+                  decodeRepeatedValue(g, 0, j, inner)
+                )
+              )
+            )
           )
         case None if isListGroup(gType) => decodeGroupField(group, i, r, elementType)
         case None                       => decodeStruct(g, gType)
