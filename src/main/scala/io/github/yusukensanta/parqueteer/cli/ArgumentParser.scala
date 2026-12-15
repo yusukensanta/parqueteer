@@ -182,7 +182,9 @@ object ArgumentParser:
             .text(
               "Filter expression for rows. >, >=, <, <= and BETWEEN also take double-quoted strings: " +
                 "ISO-8601 dates or timestamps on DATE/TIMESTAMP columns (a timestamp without an offset " +
-                "is read as UTC), plain strings on string columns"
+                "is read as UTC), plain strings on string columns. LIKE and NOT LIKE match string " +
+                "columns case-sensitively: % is any run of characters, _ exactly one; add ESCAPE \"!\" " +
+                "to match a literal % or _ as !% or !_. NULL matches neither LIKE nor NOT LIKE"
             ),
           enumOpt[ReadCommand, OutputFormat](
             "format",

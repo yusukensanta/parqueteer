@@ -69,7 +69,9 @@ class ParallelFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPr
     Some("id >= 990"),
     Some("""name = "user1""""),
     Some("""name = "user1" AND grp != 0"""),
-    Some("""NOT (name = "user0") OR grp = 4""")
+    Some("""NOT (name = "user0") OR grp = 4"""),
+    Some("""name LIKE "user_" AND grp IS NOT NULL"""),
+    Some("""name NOT LIKE "%1"""")
   )
   private val limits = Gen.option(Gen.chooseNum(0L, 400L))
 
