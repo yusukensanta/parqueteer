@@ -8,7 +8,7 @@ A Scala 3 CLI (sbt, JDK 17 and 21) that reads, writes and inspects Parquet files
 
 ## Commands
 
-Tool versions come from `.tool-versions` (mise): sbt and JDK 21. CI also builds on JDK 17, which you install separately if you need it. `make help` lists every target.
+Tool versions come from `.tool-versions` (mise): sbt and JDK 21. CI runs `sbt test` on JDK 17 (install it separately if you need it) and `coverage test` on JDK 21. `make help` lists every target.
 
 | Task | Command |
 |---|---|
@@ -51,7 +51,7 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
    `inline` is a soft keyword in Scala 3: don't use it as a name.
 3. Every behaviour change ships with tests (ScalaTest; ScalaCheck for properties).
 4. `.gitignore` ignores `*.md` except a listed few: a new tracked doc needs its own `!path` entry.
-5. parqueteer never overwrites an output: every write path calls `StreamWriteSupport.refuseExistingOutput` before writing (exit 8), and a failed write deletes its partial output.
+5. parqueteer never overwrites an output: a write path refuses an existing output before writing (`OutputExists`, exit 8), through `StreamWriteSupport.refuseExistingOutput` or an equivalent check, and a failed write deletes its partial output.
 6. Strings from a file's footer (column names, `created_by`, key-value metadata, statistics) pass through `CellValue.sanitizeTerminal` or `sanitizeInline` before they reach a terminal.
 7. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
 
