@@ -329,7 +329,7 @@ output:
   max_rows: 1000   # default --limit for read and convert
 ```
 
-> **Note:** `output.max_rows` is the only setting applied at runtime so far; the others are parsed and validated but not yet applied. Use environment variables below to control defaults.
+> **Note:** Only `output.max_rows` and `cloud.s3.{profile, default_region, endpoint_url}` are applied at runtime so far (CLI flags still take precedence); the other settings are parsed and validated but not yet applied. Use environment variables below to control defaults.
 
 ### Shell Completions
 

@@ -330,6 +330,10 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
       AppConfig(logging = LoggingConfig(level = "DEBUG"))
   }
 
+  it should "treat a file with only comments as all defaults" in {
+    loadYaml("# nothing set yet\n# output:\n#   max_rows: 10\n").get shouldBe AppConfig()
+  }
+
   it should "still reject a field of the wrong type" in {
     val result = loadYaml("output:\n  max_rows: lots\n")
     result.isFailure shouldBe true

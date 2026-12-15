@@ -122,7 +122,13 @@ class ConfigurationManager:
     Try(
       Files.readString(configFile, java.nio.charset.StandardCharsets.UTF_8)
     ).flatMap { yamlContent =>
-      if yamlContent.trim.isEmpty then Success(AppConfig())
+      // Blank or comment-only files have no YAML document at all (the parser
+      // reports "no document found"); treat them as "nothing set".
+      val noDocument = yamlContent.linesIterator.forall { line =>
+        val t = line.trim
+        t.isEmpty || t.startsWith("#")
+      }
+      if noDocument then Success(AppConfig())
       else
         Try {
           parser.parse(yamlContent) match
@@ -141,6 +147,8 @@ class ConfigurationManager:
               )
         }
     }
+
+  end parseConfigFile
 
   def validate(configPath: Option[String] = None): Try[List[String]] =
     val configFile = Paths.get(resolvedConfigPath(configPath))
