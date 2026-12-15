@@ -952,6 +952,143 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     bad.failed.get.getMessage should include("yyyy-MM-dd")
   }
 
+  it should "apply every ordered operator to STRING, DATE and TIMESTAMP columns, top-level and nested" taggedAs IntegrationTest in {
+    import org.apache.parquet.hadoop.example.ExampleParquetWriter
+    import org.apache.parquet.schema.Types as PTypes
+    import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+    import org.apache.parquet.schema.Type.Repetition
+    import org.apache.parquet.schema.LogicalTypeAnnotation
+    import org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit
+    import org.apache.parquet.example.data.simple.SimpleGroupFactory
+
+    def prim(t: PrimitiveTypeName, ann: LogicalTypeAnnotation, name: String) =
+      PTypes.primitive(t, Repetition.OPTIONAL).as(ann).named(name)
+    val rangeSchema = PTypes
+      .buildMessage()
+      .addField(PTypes.primitive(PrimitiveTypeName.INT64, Repetition.REQUIRED).named("id"))
+      .addField(prim(PrimitiveTypeName.BINARY, LogicalTypeAnnotation.stringType(), "name"))
+      .addField(prim(PrimitiveTypeName.INT32, LogicalTypeAnnotation.dateType(), "d"))
+      .addField(
+        prim(
+          PrimitiveTypeName.INT64,
+          LogicalTypeAnnotation.timestampType(true, TimeUnit.MILLIS),
+          "ts_ms"
+        )
+      )
+      .addField(
+        prim(
+          PrimitiveTypeName.INT64,
+          LogicalTypeAnnotation.timestampType(true, TimeUnit.MICROS),
+          "ts_us"
+        )
+      )
+      .addField(
+        PTypes
+          .optionalGroup()
+          .addField(prim(PrimitiveTypeName.INT32, LogicalTypeAnnotation.dateType(), "d"))
+          .addField(
+            prim(
+              PrimitiveTypeName.INT64,
+              LogicalTypeAnnotation.timestampType(true, TimeUnit.MICROS),
+              "ts"
+            )
+          )
+          .named("a")
+      )
+      .named("root")
+
+    // One pre-1970 row, two rows a millisecond apart just after the epoch, one recent row.
+    val instants = List(
+      java.time.Instant.parse("1969-12-31T23:59:59.999Z"),
+      java.time.Instant.parse("1970-01-01T00:00:00.001Z"),
+      java.time.Instant.parse("1970-01-01T00:00:00.002Z"),
+      java.time.Instant.parse("2026-01-01T00:00:00Z")
+    )
+    val days =
+      List("1969-12-31", "1970-01-01", "1970-01-02", "2026-01-01").map(java.time.LocalDate.parse)
+    val names                              = List("a", "b", "c", "d")
+    def micros(i: java.time.Instant): Long = i.getEpochSecond * 1000000L + i.getNano / 1000
+
+    val f       = tempFile()
+    val factory = new SimpleGroupFactory(rangeSchema)
+    val writer  = ExampleParquetWriter
+      .builder(new org.apache.hadoop.fs.Path(f.getAbsolutePath))
+      .withType(rangeSchema)
+      .withConf(new org.apache.hadoop.conf.Configuration())
+      .build()
+    instants.indices.foreach { idx =>
+      val g = factory.newGroup()
+      g.add("id", (idx + 1).toLong)
+      g.add("name", names(idx))
+      g.add("d", days(idx).toEpochDay.toInt)
+      g.add("ts_ms", instants(idx).toEpochMilli)
+      g.add("ts_us", micros(instants(idx)))
+      val a = g.addGroup("a")
+      a.add("d", days(idx).toEpochDay.toInt)
+      a.add("ts", micros(instants(idx)))
+      writer.write(g)
+    }
+    writer.close()
+    val loc = LocalPath(f.getAbsolutePath)
+
+    def ids(filter: String): List[Long] =
+      repo
+        .readContent(ParquetFile(loc), ReadConfig(filter = Some(filter)))
+        .get
+        .rows
+        .map(_("id"))
+        .collect { case CellValue.I64(l) => l }
+
+    val cases = List(
+      // STRING, boundary equal to the literal
+      """name > "b""""               -> List(3L, 4L),
+      """name >= "b""""              -> List(2L, 3L, 4L),
+      """name < "b""""               -> List(1L),
+      """name <= "b""""              -> List(1L, 2L),
+      """name BETWEEN "b" AND "c"""" -> List(2L, 3L),
+      // DATE, boundary and pre-1970
+      """d > "1970-01-01""""                        -> List(3L, 4L),
+      """d >= "1970-01-01""""                       -> List(2L, 3L, 4L),
+      """d < "1970-01-01""""                        -> List(1L),
+      """d <= "1970-01-01""""                       -> List(1L, 2L),
+      """d BETWEEN "1969-12-31" AND "1970-01-01"""" -> List(1L, 2L),
+      // TIMESTAMP(MILLIS), boundary equal to the literal
+      """ts_ms > "1970-01-01T00:00:00.001Z""""  -> List(3L, 4L),
+      """ts_ms >= "1970-01-01T00:00:00.001Z"""" -> List(2L, 3L, 4L),
+      """ts_ms < "1970-01-01T00:00:00.001Z""""  -> List(1L),
+      """ts_ms <= "1970-01-01T00:00:00.001Z"""" -> List(1L, 2L),
+      """ts_ms < "1970-01-01""""                -> List(1L),
+      // TIMESTAMP(MILLIS), literal 1.5 ms: finer than the column's unit
+      """ts_ms > "1970-01-01T00:00:00.0015Z""""  -> List(3L, 4L),
+      """ts_ms >= "1970-01-01T00:00:00.0015Z"""" -> List(3L, 4L),
+      """ts_ms < "1970-01-01T00:00:00.0015Z""""  -> List(1L, 2L),
+      """ts_ms <= "1970-01-01T00:00:00.0015Z"""" -> List(1L, 2L),
+      // TIMESTAMP(MILLIS), pre-1970 sub-unit literal (-0.5 ms)
+      """ts_ms >= "1969-12-31T23:59:59.9995Z"""" -> List(2L, 3L, 4L),
+      """ts_ms BETWEEN "1969-12-31T23:59:59.999Z" AND "1970-01-01T00:00:00.002Z"""" -> List(
+        1L,
+        2L,
+        3L
+      ),
+      // TIMESTAMP(MICROS), boundary, sub-unit and pre-1970
+      """ts_us > "1970-01-01T00:00:00.001Z""""                        -> List(3L, 4L),
+      """ts_us >= "1970-01-01T00:00:00.001Z""""                       -> List(2L, 3L, 4L),
+      """ts_us < "1970-01-01T00:00:00.001Z""""                        -> List(1L),
+      """ts_us <= "1970-01-01T00:00:00.001Z""""                       -> List(1L, 2L),
+      """ts_us >= "1970-01-01T00:00:00.0010005Z""""                   -> List(3L, 4L),
+      """ts_us <= "1970-01-01T00:00:00.0010005Z""""                   -> List(1L, 2L),
+      """ts_us BETWEEN "1969-12-31" AND "1970-01-01T00:00:00.002Z"""" -> List(1L, 2L, 3L),
+      // Nested DATE and TIMESTAMP fields
+      """a.ts >= "1970-01-01T00:00:00.001Z""""        -> List(2L, 3L, 4L),
+      """a.ts < "1970-01-01""""                       -> List(1L),
+      """a.d BETWEEN "1969-12-31" AND "1970-01-01"""" -> List(1L, 2L),
+      """a.d > "1970-01-02""""                        -> List(4L)
+    )
+    cases.foreach { case (filter, expected) =>
+      withClue(filter)(ids(filter) shouldBe expected)
+    }
+  }
+
   // ── Cloud auth error mapping (#H3) ─────────────────────────────────────
 
   "HadoopParquetRepository" should "wrap S3 auth failure as CloudAuthException" in {

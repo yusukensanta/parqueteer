@@ -73,6 +73,8 @@ parqueteer read data.parquet --filter "status IN ('active', 'pending')"
 parqueteer read data.parquet --filter "score BETWEEN 80 AND 100"
 parqueteer read data.parquet --filter "deleted_at IS NULL"
 parqueteer read data.parquet --filter "address.city = 'Tokyo'"  # nested column
+parqueteer read data.parquet --filter 'event_date >= "2026-01-01"'  # DATE/TIMESTAMP columns take ISO-8601
+parqueteer read data.parquet --filter 'ts BETWEEN "2026-01-01T00:00:00Z" AND "2026-02-01T00:00:00Z"'
 
 # Output formats: table (default), json, csv, pretty, markdown, ndjson, ltsv
 parqueteer read data.parquet --format json

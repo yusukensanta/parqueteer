@@ -179,7 +179,11 @@ object ArgumentParser:
             .abbr("f")
             .valueName("<expr>")
             .action((x, c) => updateCmd[ReadCommand](c, _.copy(filter = Some(x))))
-            .text("Filter expression for rows"),
+            .text(
+              "Filter expression for rows. >, >=, <, <= and BETWEEN also take double-quoted strings: " +
+                "ISO-8601 dates or timestamps on DATE/TIMESTAMP columns (a timestamp without an offset " +
+                "is read as UTC), plain strings on string columns"
+            ),
           enumOpt[ReadCommand, OutputFormat](
             "format",
             OutputFormat.fromString,

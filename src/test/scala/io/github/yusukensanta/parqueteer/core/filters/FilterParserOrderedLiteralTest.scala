@@ -228,6 +228,34 @@ class FilterParserOrderedLiteralTest
     error("""legacy_ts >= "2026-01-01T00:00:00Z"""") should include("INT96")
   }
 
+  // ── Nested columns ────────────────────────────────────────────────────────
+
+  "Ordered comparisons on a nested column" should "resolve the leaf's DATE or TIMESTAMP type" in {
+    val nested = new MessageType(
+      "test",
+      Types
+        .optionalGroup()
+        .addField(field("d", PrimitiveTypeName.INT32, Some(LogicalTypeAnnotation.dateType())))
+        .addField(
+          field(
+            "ts",
+            PrimitiveTypeName.INT64,
+            Some(LogicalTypeAnnotation.timestampType(true, TimeUnit.MILLIS))
+          )
+        )
+        .named("a")
+    )
+    def p(expr: String) =
+      FilterParser.parseWithSchema(expr, nested).map(FilterPredicates.of(_).toString)
+    val day = LocalDate.parse("2026-01-01").toEpochDay
+    val ms  = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli
+    p("""a.ts >= "2026-01-01T00:00:00Z"""") shouldBe Right(s"gteq(a.ts, $ms)")
+    p("""a.d BETWEEN "2026-01-01" AND "2026-01-01"""") shouldBe Right(
+      s"and(gteq(a.d, $day), lteq(a.d, $day))"
+    )
+    p("""a.d >= "nope"""").left.map(_.message).left.toOption.get should include("'a.d'")
+  }
+
   // ── Other columns ─────────────────────────────────────────────────────────
 
   "A string literal in an ordered comparison" should "be rejected on a numeric column" in {
