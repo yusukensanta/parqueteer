@@ -20,12 +20,12 @@ Changes since v0.10.195.
 ### Added
 - `--filter` takes `>`, `>=`, `<`, `<=` and `BETWEEN` on string, DATE and TIMESTAMP columns with double-quoted literals (ISO-8601 for dates and timestamps; a timestamp without an offset is read as UTC), and still skips row groups by statistics (#637)
 - `--filter` takes `LIKE` and `NOT LIKE` on string columns (`%`, `_`, optional `ESCAPE`), case-sensitive; NULL matches neither (#640)
-- `convert` writes parquet → CSV/JSON/NDJSON output directly to `s3://`, `gs://` and `abfss://` URIs (#638)
+- `convert` writes parquet → CSV/JSON/NDJSON output directly to `s3://`, `gs://` and `abfss://` URIs; an existing object is refused (exit 8) and a failed write is cleaned up (#638)
 - `write`/`convert` write JSON/NDJSON objects as STRUCT and arrays as LIST columns (standard 3-level layout), nested to any depth; `--schema` contracts, `convert` (parquet → parquet) and `merge` accept STRUCT/LIST columns (#639)
 
 ### Changed
 - `read --parallel` stays parallel when `--filter` is set instead of falling back to a sequential read (#642)
-- `IS NULL` on a struct column fails with an error naming the fix (test a leaf such as `addr.city IS NULL`) (#641)
+- The error for `IS NULL` on a struct column now suggests testing a leaf instead (e.g. `addr.city IS NULL`) (#641)
 - JSON objects and arrays in input are no longer written as JSON text in a STRING column, unless a column mixes them with scalars (#639)
 - `read` returns STRUCT columns and LIST columns (standard and legacy layouts) as nested JSON objects and arrays instead of `null`, the first element or a `[a, b]` string; a repeated field nested in a group reads as an array of all its values, the same with or without `--parallel` (#639)
 - `read` without `--parallel` now decodes columns the way `--parallel` does: a FIXED_LEN_BYTE_ARRAY column other than DECIMAL (UUID, FLOAT16, hashes) is bytes instead of garbled text, and a MAP column is `null` (with a warning) instead of its internal `MapParquetRecord(...)` text (#639)
