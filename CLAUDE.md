@@ -8,7 +8,7 @@ A Scala 3 CLI (sbt, JDK 17 and 21) that reads, writes and inspects Parquet files
 
 ## Commands
 
-Tool versions come from `.tool-versions` (mise). `make help` lists every target.
+Tool versions come from `.tool-versions` (mise): sbt and JDK 21. CI also builds on JDK 17, which you install separately if you need it. `make help` lists every target.
 
 | Task | Command |
 |---|---|
@@ -19,7 +19,16 @@ Tool versions come from `.tool-versions` (mise). `make help` lists every target.
 | Lint (scalafmt check and scalafix, as CI) | `make lint` |
 | Coverage | `make coverage` (build fails under 75% statements or 68% branches) |
 | Run the CLI | `make run ARGS="--help"`, or `make stage` then `./target/universal/stage/bin/parqueteer` |
-| S3 integration tests | `docker compose -f docker-compose.test.yml up -d`, then `sbt "testOnly *S3IntegrationTest *CloudCredentialManagerTest"` |
+| S3 integration tests | see below |
+
+S3 integration tests run against RustFS. Start it with `docker compose -f docker-compose.test.yml up -d` and wait until `curl -s http://localhost:9000/` answers (the compose healthcheck cannot work: the image has no curl). Then run them with the same environment as CI:
+
+```bash
+AWS_ENDPOINT_URL=http://localhost:9000 AWS_ACCESS_KEY_ID=testkey AWS_SECRET_ACCESS_KEY=testsecret AWS_REGION=us-east-1 \
+  sbt "testOnly *S3IntegrationTest *CloudCredentialManagerTest"
+```
+
+Without `AWS_ENDPOINT_URL` every S3 test is canceled and sbt still exits 0, so check that the summary shows tests succeeded, not canceled.
 
 `AzureIntegrationTest` needs a real ADLS Gen2 account and runs only in `azure-e2e.yml`; do not expect it to run locally.
 
@@ -27,7 +36,7 @@ Tool versions come from `.tool-versions` (mise). `make help` lists every target.
 
 Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mirror them under `src/test/`.
 
-- `cli/`: argument parsing (scopt), commands and output. `cli.CliSpec` defines the parsers that help and shell completions are rendered from.
+- `cli/`: argument parsing, commands and output. `ArgumentParser.scala` is the one place flags and subcommands are declared (scopt); `CliSpec` reads them as data, and `--help` and shell completions are rendered from it.
 - `config/`: config file loading.
 - `core/`: `models`, `parsers`, `filters`, `formatters`, `repositories` (file and cloud I/O), `services`, `cloud` (credentials), `util`.
 - `src/main/scala/scopt/`: a single introspection helper that must live in scopt's package; `CliSpecTest` pins what it returns.
@@ -46,12 +55,13 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
 1. Branch from `main` in a worktree under `.worktrees/<name>` (ignored by git).
 2. Write the failing test first, then implement.
 3. Before pushing: `make lint`, `make test`, and the S3 integration tests when `core/cloud` or `core/repositories` changed.
-4. Commit with Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`); the PR title uses the same format. Commits on `main` must be signed, which a squash merge on GitHub takes care of.
-5. Merge the PR yourself. In this repo the maintainer has given standing permission ("explicitly asked", for the merge rule in their global instructions) for Claude to branch, commit, push, open a PR and merge it without asking. This covers only PRs Claude opened. Merge only when both hold:
-   - every required check is green (`gh pr checks <n> --required`: `Build & Test (Java 17)`, `Build & Test (Java 21)`, `S3 Integration Tests (RustFS)`). Never merge on red or pending, and never with `--admin`.
-   - a fresh-context review of the diff found nothing left to fix.
+4. Commit with Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`); the PR title uses the same format. Sign every commit: `main` requires signed commits, and a PR with an unsigned commit cannot be merged.
+5. Merge the PR yourself. In this repo the maintainer has given standing permission ("explicitly asked", for the merge rule in their global instructions) for Claude to branch, commit, push, open a PR and merge it without asking. This covers only PRs Claude opened. Merge only when all of these hold for the current head commit:
+   - the required checks (`Build & Test (Java 17)`, `Build & Test (Java 21)`, `S3 Integration Tests (RustFS)`) have finished green: wait with `gh pr checks <n> --required --watch`. Never merge on red or pending, and never with `--admin`.
+   - no other check (ClusterFuzzLite, security scans) has failed: `gh pr checks <n>`.
+   - a fresh-context review of the diff found nothing left to fix. Any push after the review or the checks means doing both again.
 
-   Then run `gh pr merge <n> --squash --delete-branch`. Afterwards remove the worktree, delete the local branch, and `git pull --ff-only` on `main`.
+   Then, from the main checkout (not the worktree): remove the worktree, run `gh pr merge <n> --squash --delete-branch --match-head-commit <sha>`, and `git pull --ff-only` on `main`.
 
    Never merge Scala Steward (`update/...`) or Dependabot PRs; leave those to the maintainer.
 6. Never push tags: a `v*` tag publishes a release (`release.yml`). Releasing is the maintainer's call.
