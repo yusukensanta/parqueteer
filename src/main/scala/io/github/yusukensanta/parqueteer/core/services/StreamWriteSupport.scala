@@ -42,19 +42,33 @@ private[services] class StreamWriteSupport(repository: ParquetRepository):
         )
       case _ =>
 
+  /**
+   * Refuses to write over an existing output (parqueteer never overwrites).
+   * Every write path calls this before writing, so the partial-output cleanup
+   * in [[handleStreamWriteResult]] can only ever remove a file this operation
+   * created — including when the write fails before the writer opens (schema
+   * inference or schema build), which the writer's own create-if-absent
+   * check can't distinguish from a failure after it created the file.
+   */
+  def refuseExistingOutput(outputLocation: StorageLocation): Either[ParqueteerError, Unit] =
+    repository.outputExists(outputLocation) match
+      case scala.util.Success(true)  => Left(ParqueteerError.OutputExists(outputLocation.path))
+      case scala.util.Success(false) => Right(())
+      case Failure(ex)               => Failure(ex).toParqueteerError
+
   // True when the writer never created the output file (pre-existence check),
   // so we must NOT delete a file this operation didn't write. The message
   // fallback covers writers that surface the refusal as a plain IOException
   // (e.g. some Hadoop FileSystem implementations) rather than one of the
-  // typed FileAlreadyExistsExceptions; keep it in sync with those messages.
+  // typed FileAlreadyExistsExceptions; it is limited to IOException so a
+  // row-conversion error that merely quotes "already exists" from the data
+  // still cleans up its partial output.
   private def isOutputAlreadyExistsError(ex: Throwable): Boolean =
     ex match
       case _: org.apache.hadoop.fs.FileAlreadyExistsException => true
       case _: java.nio.file.FileAlreadyExistsException        => true
-      case _                                                  =>
-        Option(ex.getMessage).exists(m =>
-          m.contains("already exists") || m.contains("File already exists")
-        )
+      case io: java.io.IOException => Option(io.getMessage).exists(_.contains("already exists"))
+      case _                       => false
 
   def handleStreamWriteResult(
       outputLocation: StorageLocation,

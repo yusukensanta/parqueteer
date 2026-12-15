@@ -51,6 +51,15 @@ trait ParquetRepository:
   def validateFile(file: ParquetFile, deep: Boolean = false): Try[List[String]]
   def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]]
   def deleteFile(location: StorageLocation): Try[Unit]
+
+  /**
+   * Whether something already exists at `location`. Write paths check this
+   * before writing so they refuse an existing output up front and only ever
+   * clean up files they created. Defaults to false so test doubles needn't
+   * implement it (the writer's own create-if-absent check still applies).
+   */
+  def outputExists(@scala.annotation.unused location: StorageLocation): Try[Boolean] =
+    scala.util.Success(false)
   def readStats(file: ParquetFile): Try[FileStats]
 
   /**
