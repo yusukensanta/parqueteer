@@ -21,14 +21,16 @@ Tool versions come from `.tool-versions` (mise): sbt and JDK 21. CI also builds 
 | Run the CLI | `make run ARGS="--help"`, or `make stage` then `./target/universal/stage/bin/parqueteer` |
 | S3 integration tests | see below |
 
-S3 integration tests run against RustFS. Start it with `docker compose -f docker-compose.test.yml up -d` and wait until `curl -s http://localhost:9000/` answers (the compose healthcheck cannot work: the image has no curl). Then run them with the same environment as CI:
+S3 integration tests run against RustFS. `docker-compose.test.yml` uses the same image digest as CI's `s3-integration` job. Start it with `docker compose -f docker-compose.test.yml up -d` and wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:9000/` prints 200 or 403 (the image is distroless, so there is no healthcheck). Then run them with the same environment as CI:
 
 ```bash
 AWS_ENDPOINT_URL=http://localhost:9000 AWS_ACCESS_KEY_ID=testkey AWS_SECRET_ACCESS_KEY=testsecret AWS_REGION=us-east-1 \
   sbt "testOnly *S3IntegrationTest *CloudCredentialManagerTest"
 ```
 
-Without `AWS_ENDPOINT_URL` every S3 test is canceled and sbt still exits 0, so check that the summary shows tests succeeded, not canceled.
+Without `AWS_ENDPOINT_URL` every S3 test is canceled and sbt still exits 0, so check that the summary shows tests succeeded, not canceled (a few stay canceled even with RustFS up; that is expected). Stop it afterwards with `docker compose -f docker-compose.test.yml down`.
+
+`.sbtopts` turns on sbt task timings, which flood the output: pass `-Dsbt.task.timings=false` or filter for `Tests:`/`FAILED`.
 
 `AzureIntegrationTest` needs a real ADLS Gen2 account and runs only in `azure-e2e.yml`; do not expect it to run locally.
 
@@ -45,10 +47,13 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
 ## Rules
 
 1. `core` never references `cli`, and `core.util` imports no other parqueteer package. CI checks both with grep.
-2. Scala 3 indentation syntax everywhere; run `make fmt` rather than formatting by hand.
+2. Scala 3 indentation syntax everywhere; run `make fmt` rather than formatting by hand. The compiler runs with `-Werror`, so an unused import fails the build.
+   `inline` is a soft keyword in Scala 3: don't use it as a name.
 3. Every behaviour change ships with tests (ScalaTest; ScalaCheck for properties).
 4. `.gitignore` ignores `*.md` except a listed few: a new tracked doc needs its own `!path` entry.
-5. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
+5. parqueteer never overwrites an output: every write path calls `StreamWriteSupport.refuseExistingOutput` before writing (exit 8), and a failed write deletes its partial output.
+6. Strings from a file's footer (column names, `created_by`, key-value metadata, statistics) pass through `CellValue.sanitizeTerminal` or `sanitizeInline` before they reach a terminal.
+7. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
 
 ## Workflow
 
