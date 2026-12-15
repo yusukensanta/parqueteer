@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+Instructions for Claude Code working in this repository. Read this before changing anything.
+
+## What parqueteer is
+
+A Scala 3 CLI (sbt, JDK 17 and 21) that reads, writes and inspects Parquet files on local storage, S3, GCS and Azure without Spark. It is not a query engine: no SQL, joins or aggregations.
+
+## Commands
+
+Tool versions come from `.tool-versions` (mise). `make help` lists every target.
+
+| Task | Command |
+|---|---|
+| Set up (tools and git hooks) | `make setup-dev` |
+| Compile | `make compile` |
+| Unit tests | `make test` (`sbt "testOnly *ClassName"` for one suite) |
+| Format | `make fmt` |
+| Lint (scalafmt check and scalafix, as CI) | `make lint` |
+| Coverage | `make coverage` (build fails under 75% statements or 68% branches) |
+| Run the CLI | `make run ARGS="--help"`, or `make stage` then `./target/universal/stage/bin/parqueteer` |
+| S3 integration tests | `docker compose -f docker-compose.test.yml up -d`, then `sbt "testOnly *S3IntegrationTest *CloudCredentialManagerTest"` |
+
+`AzureIntegrationTest` needs a real ADLS Gen2 account and runs only in `azure-e2e.yml`; do not expect it to run locally.
+
+## Layout
+
+Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mirror them under `src/test/`.
+
+- `cli/`: argument parsing (scopt), commands and output. `cli.CliSpec` defines the parsers that help and shell completions are rendered from.
+- `config/`: config file loading.
+- `core/`: `models`, `parsers`, `filters`, `formatters`, `repositories` (file and cloud I/O), `services`, `cloud` (credentials), `util`.
+- `src/main/scala/scopt/`: a single introspection helper that must live in scopt's package; `CliSpecTest` pins what it returns.
+- `src/test/.../fuzz/` and `.clusterfuzzlite/`: fuzz targets run on PRs by `cflite_pr.yml`.
+
+## Rules
+
+1. `core` never references `cli`, and `core.util` imports no other parqueteer package. CI checks both with grep.
+2. Scala 3 indentation syntax everywhere; run `make fmt` rather than formatting by hand.
+3. Every behaviour change ships with tests (ScalaTest; ScalaCheck for properties).
+4. `.gitignore` ignores `*.md` except a listed few: a new tracked doc needs its own `!path` entry.
+5. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
+
+## Workflow
+
+1. Branch from `main` in a worktree under `.worktrees/<name>` (ignored by git).
+2. Write the failing test first, then implement.
+3. Before pushing: `make lint`, `make test`, and the S3 integration tests when `core/cloud` or `core/repositories` changed.
+4. Commit with Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`); the PR title uses the same format. Commits on `main` must be signed, which a squash merge on GitHub takes care of.
+5. Merge the PR yourself. In this repo the maintainer has given standing permission ("explicitly asked", for the merge rule in their global instructions) for Claude to branch, commit, push, open a PR and merge it without asking. This covers only PRs Claude opened. Merge only when both hold:
+   - every required check is green (`gh pr checks <n> --required`: `Build & Test (Java 17)`, `Build & Test (Java 21)`, `S3 Integration Tests (RustFS)`). Never merge on red or pending, and never with `--admin`.
+   - a fresh-context review of the diff found nothing left to fix.
+
+   Then run `gh pr merge <n> --squash --delete-branch`. Afterwards remove the worktree, delete the local branch, and `git pull --ff-only` on `main`.
+
+   Never merge Scala Steward (`update/...`) or Dependabot PRs; leave those to the maintainer.
+6. Never push tags: a `v*` tag publishes a release (`release.yml`). Releasing is the maintainer's call.
