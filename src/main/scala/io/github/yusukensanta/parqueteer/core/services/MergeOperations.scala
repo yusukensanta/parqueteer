@@ -95,13 +95,13 @@ private[services] class MergeOperations(
       onProgress: (Int, Int, String) => Unit,
       fileParallelism: Int
   ): Either[ParqueteerError, Long] =
-    val nestedFields = mergedFields.filter(_.isNested)
+    val nestedFields = mergedFields.filterNot(f => NestedType.isWritable(f.dataType))
     if nestedFields.nonEmpty then
       Left(
         ParqueteerError.UnsupportedOperation(
           "merge",
-          s"Cannot merge files containing nested columns: ${nestedFields.map(_.name).mkString(", ")}. " +
-            "Flatten STRUCT/MAP/LIST columns before merging."
+          s"Cannot merge files containing MAP or other non-STRUCT/LIST nested columns: ${nestedFields.map(_.name).mkString(", ")}. " +
+            "Flatten them before merging."
         )
       )
     else

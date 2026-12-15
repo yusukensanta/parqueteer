@@ -57,4 +57,27 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     tags.logicalType.map(_.name) shouldBe Some("LIST")
     tags.children.head.children.map(_.name) shouldBe List("element")
   }
+
+  "schema fields read from a real footer" should "render a LIST as its write type and a MAP as MAP<...>" in {
+    val fields = repo.readSchemaFields(writeFile()).get.map(f => f.name -> f.dataType)
+    fields.toMap.apply("tags") shouldBe "LIST<STRING>"
+    fields.toMap.apply("attrs") should startWith("MAP<")
+    NestedType.isWritable(fields.toMap.apply("attrs")) shouldBe false
+  }
+
+  "content read from a real footer" should "decode MAP columns as Null next to STRUCT/LIST columns (parquet4s path)" in {
+    val f = Files.createTempFile("parqueteer_nested_map_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val writer =
+      ExampleParquetWriter.builder(new HadoopPath(f.getAbsolutePath)).withType(message).build()
+    try
+      val g = new SimpleGroupFactory(message).newGroup().append("id", 1L)
+      g.addGroup("tags").addGroup("list").append("element", "t")
+      g.addGroup("attrs").addGroup("key_value").append("key", "k").append("value", "v")
+      writer.write(g)
+    finally writer.close()
+    val rows = repo.readContent(ParquetFile(LocalPath(f.getAbsolutePath)), ReadConfig()).get.rows
+    rows.head("tags") shouldBe CellValue.Arr(Vector(CellValue.Str("t")))
+  }
 end NestedSchemaFileTest

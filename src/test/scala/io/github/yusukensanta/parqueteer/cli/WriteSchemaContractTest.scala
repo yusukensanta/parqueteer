@@ -262,4 +262,40 @@ class WriteSchemaContractTest extends AnyFlatSpec with Matchers:
       )
     ) shouldBe 9
   }
+
+  it should "reproduce a nested file's schema from its own `schema --format json` output" in {
+    val dir = tempDir()
+    val in  = file(
+      dir,
+      "nested.ndjson",
+      """{"id":1,"address":{"city":"Tokyo","zip":100},"tags":["a"],"items":[{"sku":"x","qty":2}]}
+        |{"id":2,"address":null,"tags":[],"items":[{"sku":"y","qty":null}]}
+        |""".stripMargin
+    )
+    val inferred = dir.resolve("inferred.parquet").toString
+    WriteCommands.executeWrite(
+      service,
+      WriteCommand(in, inferred, inputFormat = InputFormat.NDJson),
+      quiet
+    ) shouldBe 0
+    val schemaJson = CliOutputFormatter.formatSchemaJson(service.getFileInfo(inferred).toOption.get)
+
+    val again = dir.resolve("again.parquet").toString
+    WriteCommands.executeWrite(
+      service,
+      WriteCommand(
+        in,
+        again,
+        inputFormat = InputFormat.NDJson,
+        schemaFile = Some(file(dir, "c.json", schemaJson))
+      ),
+      quiet
+    ) shouldBe 0
+    columnsOf(again) shouldBe columnsOf(inferred)
+    service.readFile(again, ReadConfig()).toOption.get.content.get.rows shouldBe
+      service.readFile(inferred, ReadConfig()).toOption.get.content.get.rows
+    // The same contract still checks a nested file leaf by leaf.
+    service.checkSchemaContract(again, file(dir, "c2.json", schemaJson)).map(_.identical) shouldBe
+      Right(true)
+  }
 end WriteSchemaContractTest

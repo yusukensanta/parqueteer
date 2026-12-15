@@ -150,6 +150,36 @@ parqueteer write events.ndjson out.parquet --input-format ndjson --schema contra
 cat data.json | parqueteer write - output.parquet
 ```
 
+#### Nested JSON (STRUCT and LIST)
+
+JSON and NDJSON objects become STRUCT columns and arrays become LIST columns,
+nested to any depth (a list of structs, a struct holding a list, a list of
+lists). Lists use the standard 3-level Parquet LIST layout, which Spark, DuckDB,
+Arrow and parquet-java read. `read --format json` prints them back as the same
+objects and arrays:
+
+```bash
+echo '{"id":1,"address":{"city":"Tokyo"},"tags":["a","b"]}' > in.ndjson
+parqueteer write in.ndjson out.parquet --input-format ndjson
+parqueteer read out.parquet --format json   # [{"id":1,"address":{"city":"Tokyo"},"tags":["a","b"]}]
+```
+
+Types are inferred per struct field and list element the same way as for flat
+columns, across all rows: a struct's fields are the union of the keys seen, and
+numbers widen (`[1, 2.5]` is `LIST<DOUBLE>`). A field or element seen only as
+`null`, or a list seen only empty, is `STRING`, like a null-only column. A
+column that mixes an object or array with a scalar (or an object with an
+array) falls back to `STRING` with a warning, and its objects and arrays are
+written as their JSON text; so does a column only ever seen as `{}` (Parquet has
+no empty groups). Nested fields and list elements are always written as
+optional. Objects and arrays may nest at most 64 levels deep. CSV and LTSV stay
+flat, and MAP columns can't be written.
+
+In a schema (`--schema` contract, `merge`, `convert`) a nested column's
+`dataType` is `STRUCT<name:TYPE,...>` or `LIST<TYPE>`, e.g.
+`STRUCT<city:STRING,tags:LIST<STRING>>` (a field name containing `,:<>` or a
+backtick is written in backticks).
+
 ### Convert Files
 
 ```bash
@@ -289,6 +319,14 @@ missing value for a non-optional column, or a value that can't be converted fail
 the write with exit `2` and no output file is left behind. Inference is skipped,
 so the input is read once instead of twice.
 
+A contract taken from a file with STRUCT/LIST columns lists them as their leaf
+columns (`address.city`, `tags.list.element`) with the `groups` above each;
+`--schema` folds those back into the nested columns, so `schema --format json`
+of a nested file reproduces its schema. A hand-written contract can instead give
+the nested column itself, e.g. `{"name": "address", "dataType":
+"STRUCT<city:STRING>", "optional": true}`. `--expect-schema` always compares
+leaf columns.
+
 #### Data-quality checks (no data scan)
 
 `--assert` checks values from the file footer's statistics, so it costs about
@@ -401,7 +439,7 @@ Every failure maps to a stable exit code, so scripts and CI jobs can branch on
 | `6` | Invalid format | Unsupported conversion pair or input format; mixed input formats in one glob |
 | `7` | Invalid filter | `--filter` expression could not be parsed |
 | `8` | Output already exists | parqueteer never overwrites; remove the file or choose another path |
-| `9` | Unsupported operation | e.g. reading parquet from stdin, merging nested columns, text output to a cloud URI |
+| `9` | Unsupported operation | e.g. reading parquet from stdin, merging MAP columns, text output to a cloud URI |
 | `10` | Invalid location | Unsupported scheme (`ftp://`) or malformed URL (`s3:/bucket`, `wasb://`) |
 
 Code `1` is shared by "the check ran and failed" and generic I/O errors; read

@@ -103,9 +103,16 @@ private[services] object DataFileReader:
   ): List[Map[String, CellValue]] =
     LTSVParser.parse(content)
 
-  private[services] def coerceJsonValue(
-      j: io.circe.Json
-  ): CellValue =
+  /**
+   * Deepest object/array nesting a JSON input value may have. Bounds the
+   * recursion here and in schema inference, writing and reading, so a
+   * pathological input fails with a clear error instead of a stack overflow.
+   */
+  val MaxNestingDepth = 64
+
+  private[services] def coerceJsonValue(j: io.circe.Json): CellValue = coerceJsonValue(j, 0)
+
+  private def coerceJsonValue(j: io.circe.Json, depth: Int): CellValue =
     if j.isString then
       TypeInferrer
         .inferJsonString(j.asString.get)
@@ -143,7 +150,20 @@ private[services] object DataFileReader:
           .getOrElse(CellValue.F64(n.toDouble))
     else if j.isBoolean then CellValue.Bool(j.asBoolean.get)
     else if j.isNull then CellValue.Null
-    else CellValue.Str(j.toString)
+    else if depth >= MaxNestingDepth then
+      throw new IllegalArgumentException(
+        s"JSON objects/arrays are nested more than $MaxNestingDepth levels deep"
+      )
+    else
+      j.asObject match
+        case Some(obj) =>
+          CellValue.Struct(
+            scala.collection.immutable.VectorMap.from(
+              obj.toIterable.map((k, v) => k -> coerceJsonValue(v, depth + 1))
+            )
+          )
+        case None =>
+          CellValue.Arr(j.asArray.getOrElse(Vector.empty).map(coerceJsonValue(_, depth + 1)))
 
   def parseJsonContent(
       content: String

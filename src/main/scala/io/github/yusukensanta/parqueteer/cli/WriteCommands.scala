@@ -36,7 +36,7 @@ private[cli] object WriteCommands:
   ): Either[ParqueteerError, Option[List[FieldSummary]]] =
     schemaFile match
       case None       => Right(None)
-      case Some(path) => service.readSchemaContract(path).map(Some(_))
+      case Some(path) => service.readWriteSchemaContract(path).map(Some(_))
 
   private def schemaSource(schemaFile: Option[String], fields: Option[List[FieldSummary]]) =
     field(

@@ -36,6 +36,8 @@ object JsonEncoder:
     case CellValue.Ts(i)    => Json.fromString(i.toString)
     case CellValue.Bytes(b) =>
       Json.fromString(java.util.Base64.getEncoder.encodeToString(b.toArray))
+    case CellValue.Struct(fields) => Json.fromFields(fields.view.mapValues(encode))
+    case CellValue.Arr(items)     => Json.fromValues(items.map(encode))
 
   // RFC 8259 disallows NaN / ±Infinity in JSON numbers — fall back to the
   // string representations recognized by most downstream consumers.

@@ -18,6 +18,10 @@ enum CellValue:
   // ArraySeq (not Array[Byte]) so the compiler-generated equals/hashCode compare
   // contents instead of reference identity — Array's default equals doesn't.
   case Bytes(b: scala.collection.immutable.ArraySeq[Byte])
+  // A STRUCT value (a JSON object): field name to value, in field order.
+  case Struct(fields: scala.collection.immutable.VectorMap[String, CellValue])
+  // A LIST value (a JSON array); a null element is CellValue.Null.
+  case Arr(items: Vector[CellValue])
 
 object CellValue:
 
@@ -39,6 +43,10 @@ object CellValue:
       case Ts(i)    => i.toString
       case Dec(bd)  => bd.underlying.stripTrailingZeros.toPlainString
       case Bytes(b) => java.util.Base64.getEncoder.encodeToString(b.toArray)
+      // Nested values display as compact JSON, the same text the JSON output
+      // prints for them.
+      case Struct(_) | Arr(_) =>
+        io.github.yusukensanta.parqueteer.core.formatters.JsonEncoder.encode(v).noSpaces
     // Safe for terminal output: strips ESC and other control codes that can
     // embed ANSI/OSC sequences from attacker-controlled string data.
     def safeDisplay: String = sanitizeTerminal(v.display)

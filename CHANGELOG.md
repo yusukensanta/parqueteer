@@ -15,7 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes merged after v0.10.195.
 
+### Added
+- `write`/`convert` write JSON/NDJSON objects as STRUCT and arrays as LIST columns (standard 3-level layout), nested to any depth; `--schema` contracts, `convert` (parquet → parquet) and `merge` accept STRUCT/LIST columns (#639)
+
 ### Changed
+- JSON objects and arrays in input are no longer written as JSON text in a STRING column, unless a column mixes them with scalars (#639)
+- `read` returns STRUCT columns and standard LIST columns as nested JSON objects and arrays instead of `null`, the first element or a `[a, b]` string (#639)
 - Config files may omit fields and whole sections (#629)
 
 ### Fixed

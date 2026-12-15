@@ -18,7 +18,7 @@ import org.apache.parquet.io.{InputFile, LocalInputFile, SeekableInputStream}
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.ParquetWriter as HParquetWriter
 import org.apache.parquet.example.data.Group
-import org.apache.parquet.schema.{GroupType, MessageType}
+import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.Type.Repetition
 import java.io.{FileNotFoundException, IOException}
 import java.nio.file.{Files, Paths}
@@ -411,12 +411,26 @@ class HadoopParquetRepository(
   def inferSchemaFromRows(
       rows: Iterator[Map[String, CellValue]]
   ): Try[ParquetSchema] =
-    Try(
-      FooterReader.buildParquetSchema(
-        ParquetSchemaBuilder.inferSchemaFromRows(rows),
-        Nil
-      )
-    )
+    Try {
+      val inferred = ParquetSchemaBuilder.inferSchemaFromRows(rows)
+      // Flat columns as before; a nested column is one top-level column whose
+      // dataType is its STRUCT<...>/LIST<...> type, which buildMessageType
+      // turns back into the group (the leaf view would lose the nesting).
+      val leaves = FooterReader.buildParquetSchema(inferred, Nil)
+      leaves.copy(columns = inferred.getFields.asScala.toList.map { field =>
+        if field.isPrimitive then
+          leaves.columns.find(c => c.groups.isEmpty && c.name == field.getName).get
+        else
+          ColumnInfo(
+            name = field.getName,
+            dataType = ParquetSchemaBuilder.writableTypeOf(field).fold(NestedType.Group)(_.render),
+            isOptional = true,
+            maxDefinitionLevel = 1,
+            maxRepetitionLevel = 0,
+            compressionType = "UNKNOWN"
+          )
+      })
+    }
 
   def validateFile(
       file: ParquetFile,
@@ -499,7 +513,20 @@ class HadoopParquetRepository(
                 pf.getPrimitiveTypeName,
                 pf.getLogicalTypeAnnotation
               )
-            else groupTypeCanonical(field.asGroupType())
+            else
+              // STRUCT<...>/LIST<...> when parqueteer can write the group back
+              // (convert, merge); otherwise MAP<...>/GROUP<...>, which the
+              // writer rejects with a clear message.
+              ParquetSchemaBuilder
+                .writableTypeOf(field)
+                .fold {
+                  val prefix =
+                    if field.getLogicalTypeAnnotation
+                        .isInstanceOf[LogicalTypeAnnotation.MapLogicalTypeAnnotation]
+                    then NestedType.Map
+                    else NestedType.Group
+                  prefix + groupTypeCanonical(field.asGroupType()).stripPrefix(NestedType.Struct)
+                }(_.render)
           val optional =
             field.getRepetition == Repetition.OPTIONAL
           FieldSummary(field.getName, typeName, optional)

@@ -102,4 +102,15 @@ class JsonEncoderTest extends AnyFlatSpec with Matchers:
       instant.toString
     )
   }
+
+  "JsonEncoder.encode" should "encode Struct as an object and Arr as an array, recursively" in {
+    val v = CellValue.Struct(
+      scala.collection.immutable.VectorMap(
+        "a" -> CellValue.Arr(Vector(CellValue.I32(1), CellValue.Null)),
+        "b" -> CellValue.F64(Double.NaN)
+      )
+    )
+    JsonEncoder.encode(v).noSpaces shouldBe """{"a":[1,null],"b":"NaN"}"""
+    v.display shouldBe """{"a":[1,null],"b":"NaN"}"""
+  }
 end JsonEncoderTest

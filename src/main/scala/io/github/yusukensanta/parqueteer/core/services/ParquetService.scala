@@ -247,6 +247,20 @@ class ParquetService(
    * missing file is FileNotFound; an unreadable one, ParseError.
    */
   def readSchemaContract(contractPath: String): Either[ParqueteerError, List[FieldSummary]] =
+    readContract(contractPath, SchemaContract.parse)
+
+  /**
+   * Reads a schema contract as the columns to write (`--schema`): nested
+   * leaf columns are folded into STRUCT/LIST columns, see
+   * SchemaContract.parseForWrite.
+   */
+  def readWriteSchemaContract(contractPath: String): Either[ParqueteerError, List[FieldSummary]] =
+    readContract(contractPath, SchemaContract.parseForWrite)
+
+  private def readContract(
+      contractPath: String,
+      parse: String => Either[String, List[FieldSummary]]
+  ): Either[ParqueteerError, List[FieldSummary]] =
     for
       contractJson <- Try(
         java.nio.file.Files.readString(java.nio.file.Paths.get(contractPath))
@@ -256,9 +270,7 @@ class ParquetService(
         case _: java.nio.file.NoSuchFileException => ParqueteerError.FileNotFound(contractPath)
         case e                                    => ParqueteerError.IOError(e)
       }
-      fields <- SchemaContract
-        .parse(contractJson)
-        .left
+      fields <- parse(contractJson).left
         .map(msg => ParqueteerError.ParseError("schema contract", s"$contractPath: $msg"))
     yield fields
 

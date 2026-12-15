@@ -71,6 +71,47 @@ class OutputFormatterTest extends AnyFlatSpec with Matchers:
     firstColIdx should be < secondColIdx
   }
 
+  it should "show a nested column once, under its top-level name, in schema order" in {
+    val schema = ParquetSchema(
+      columns = List(
+        ColumnInfo("id", "INT64", isOptional = false, 1, 0, "SNAPPY"),
+        ColumnInfo(
+          "address.city",
+          "STRING",
+          isOptional = true,
+          2,
+          0,
+          "SNAPPY",
+          groups = List(GroupInfo("address", "OPTIONAL"))
+        ),
+        ColumnInfo(
+          "address.zip",
+          "INT64",
+          isOptional = true,
+          2,
+          0,
+          "SNAPPY",
+          groups = List(GroupInfo("address", "OPTIONAL"))
+        )
+      ),
+      rowGroupCount = 1L,
+      totalRowCount = 1L
+    )
+    val rows = List(
+      Map(
+        "address" -> CellValue.Struct(
+          scala.collection.immutable.VectorMap("city" -> CellValue.Str("Tokyo"))
+        ),
+        "id" -> CellValue.I64(1L)
+      )
+    )
+    val result = new CSVFormatter().formatContent(FileContent(rows, 1L, false), Some(schema))
+    result.linesIterator.toList.take(2) shouldBe List(
+      "id,address",
+      "1,\"{\"\"city\"\":\"\"Tokyo\"\"}\""
+    )
+  }
+
   it should "use row insertion order when no schema" in {
     val rows = List(
       Map("z" -> CellValue.I64(1L), "a" -> CellValue.I64(2L)),

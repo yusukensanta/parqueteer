@@ -1,7 +1,14 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType, PrimitiveType, Type, Types}
+import org.apache.parquet.schema.{
+  GroupType,
+  LogicalTypeAnnotation,
+  MessageType,
+  PrimitiveType,
+  Type,
+  Types
+}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import scala.jdk.CollectionConverters.*
 
@@ -38,12 +45,96 @@ private[repositories] object ParquetSchemaBuilder:
       val repetition =
         if col.isOptional then Type.Repetition.OPTIONAL
         else Type.Repetition.REQUIRED
-      val (primitive, annotation, length) = mapDeclaredType(col.dataType)
-      builder.addField(
-        makeField(col.name, primitive, repetition, annotation, length)
-      )
+      val upper = col.dataType.trim.toUpperCase
+      if upper.startsWith(NestedType.Struct) || upper.startsWith(NestedType.List) then
+        val expr = NestedType
+          .parse(col.dataType)
+          .fold(err => throw new IllegalArgumentException(s"Column '${col.name}': $err"), identity)
+        builder.addField(typeFromExpr(col.name, expr, repetition))
+      else
+        val (primitive, annotation, length) = mapDeclaredType(col.dataType)
+        builder.addField(
+          makeField(col.name, primitive, repetition, annotation, length)
+        )
     }
     builder.named("root")
+
+  // Nested fields and list elements are always OPTIONAL: a JSON object may
+  // omit a key and an array may hold null, and the type syntax has no way to
+  // declare them required.
+  private def typeFromExpr(name: String, expr: TypeExpr, repetition: Type.Repetition): Type =
+    expr match
+      case TypeExpr.Primitive(dataType) =>
+        val (primitive, annotation, length) = mapDeclaredType(dataType)
+        makeField(name, primitive, repetition, annotation, length)
+      case TypeExpr.Struct(fields) =>
+        fields
+          .foldLeft(Types.buildGroup(repetition)) { case (group, (fieldName, fieldType)) =>
+            group.addField(typeFromExpr(fieldName, fieldType, Type.Repetition.OPTIONAL))
+          }
+          .named(name)
+      case TypeExpr.ListOf(element) =>
+        listOf(name, typeFromExpr("element", element, Type.Repetition.OPTIONAL), repetition)
+
+  // The standard 3-level LIST layout from the Parquet spec, which Spark,
+  // DuckDB, Arrow and parquet-java all read:
+  //   <repetition> group <name> (LIST) { repeated group list { optional <element> } }
+  private def listOf(name: String, element: Type, repetition: Type.Repetition): Type =
+    Types
+      .buildGroup(repetition)
+      .as(LogicalTypeAnnotation.listType())
+      .addField(Types.repeatedGroup().addField(element).named("list"))
+      .named(name)
+
+  /**
+   * The element type of a standard 3-level LIST group (outer group, one
+   * repeated group with exactly one field), or None for any other layout,
+   * including the legacy 2-level forms the spec's backward-compatibility
+   * rules treat specially (a repeated group named `array` or `<name>_tuple`).
+   */
+  private[repositories] def standardListElement(list: GroupType): Option[Type] =
+    if list.getFieldCount != 1 then None
+    else
+      val repeated = list.getType(0)
+      if repeated.isPrimitive || !repeated.isRepetition(Type.Repetition.REPEATED) then None
+      else
+        val group = repeated.asGroupType
+        if group.getFieldCount != 1 || group.getName == "array" ||
+          group.getName == s"${list.getName}_tuple"
+        then None
+        else Some(group.getType(0))
+
+  /** True for a group parqueteer reads as a STRUCT: no annotation, not repeated. */
+  private[repositories] def isPlainStruct(group: GroupType): Boolean =
+    group.getLogicalTypeAnnotation == null && !group.isRepetition(Type.Repetition.REPEATED) &&
+      group.getFieldCount > 0
+
+  /**
+   * The write-schema type of a field read from a file, if parqueteer can
+   * write it back: a primitive, a STRUCT of writable fields, or a standard
+   * LIST of a writable element. None for MAPs, repeated fields outside a
+   * LIST and other group layouts. Nested requiredness is not kept (see
+   * typeFromExpr).
+   */
+  private[repositories] def writableTypeOf(t: Type): Option[TypeExpr] =
+    if t.isRepetition(Type.Repetition.REPEATED) then None
+    else if t.isPrimitive then
+      val p = t.asPrimitiveType
+      Some(
+        TypeExpr.Primitive(
+          FooterReader.logicalTypeName(p.getPrimitiveTypeName, p.getLogicalTypeAnnotation)
+        )
+      )
+    else
+      val group = t.asGroupType
+      group.getLogicalTypeAnnotation match
+        case _: LogicalTypeAnnotation.ListLogicalTypeAnnotation =>
+          standardListElement(group).flatMap(writableTypeOf).map(TypeExpr.ListOf(_))
+        case _ if isPlainStruct(group) =>
+          val fields =
+            group.getFields.asScala.toList.map(f => writableTypeOf(f).map(f.getName -> _))
+          Option.when(fields.forall(_.isDefined))(TypeExpr.Struct(fields.flatten))
+        case _ => None
 
   // Helper to infer schema from data
   private[repositories] val MaxDecimalPrecision = 38
@@ -90,80 +181,169 @@ private[repositories] object ParquetSchemaBuilder:
   // Same fold as inferSchemaFromData, generalized to an Iterator so two-pass
   // streaming writers can infer a schema without ever materializing a List.
   def inferSchemaFromRows(rows: Iterator[Map[String, CellValue]]): MessageType =
-    // Single pass: accumulate per-column TypeRank from non-null values only.
+    // Single pass: fold each column's non-null values into an Inferred type.
     // seenKeys tracks all keys (including null-only columns) for schema output.
     val seenKeys  = scala.collection.mutable.LinkedHashSet.empty[String]
-    val rankByKey = scala.collection.mutable.HashMap.empty[String, TypeRank]
-    // (maxScale, maxIntDigits) per decimal column, collected in same pass.
-    val decimalMetaByKey =
-      scala.collection.mutable.HashMap.empty[String, (Int, Int)]
-    val warnedWiden = scala.collection.mutable.Set.empty[String]
-    var sawAnyRow   = false
+    val typeByKey = scala.collection.mutable.HashMap.empty[String, Inferred]
+    val warned    = scala.collection.mutable.Set.empty[String]
+    var sawAnyRow = false
     rows.foreach { row =>
       sawAnyRow = true
       row.foreach { case (k, v) =>
         seenKeys.add(k)
-        if v != CellValue.Null then
-          val r = typeRankForValue(v)
-          rankByKey.updateWith(k) {
-            case Some(prev) =>
-              val widened = widenTypeRanks(prev, r)
-              if widened == TypeRank.String && prev != TypeRank.String && warnedWiden
-                  .add(k)
-              then
-                logger.warn(
-                  "column '{}' has mixed types ({} and {}) — falling back to STRING",
-                  k,
-                  prev,
-                  r
-                )
-              Some(widened)
-            case None => Some(r)
+        inferValue(v, k, warned).foreach { t =>
+          typeByKey.updateWith(k) {
+            case Some(prev) => Some(mergeInferred(prev, t, k, warned))
+            case None       => Some(t)
           }
-          v match
-            case CellValue.Dec(bd) =>
-              val scale     = bd.scale.max(0)
-              val intDigits = (bd.precision - bd.scale).max(1)
-              decimalMetaByKey.updateWith(k) {
-                case Some((ms, mi)) => Some((ms.max(scale), mi.max(intDigits)))
-                case None           => Some((scale, intDigits))
-              }
-            case _ =>
+        }
       }
     }
     if !sawAnyRow then throw new IllegalArgumentException("Cannot infer schema from empty data")
 
     val builder = Types.buildMessage()
     seenKeys.toList.foreach { key =>
-      val rank                            = rankByKey.getOrElse(key, TypeRank.String)
-      val (primitive, annotation, length) =
-        if rank == TypeRank.Decimal then
-          val (maxScale, maxIntDigits) =
-            decimalMetaByKey.getOrElse(key, (18, 20))
-          val precision =
-            (maxScale + maxIntDigits).min(MaxDecimalPrecision).max(1)
-          val scale = maxScale.min(precision - 1).max(0)
-          if maxScale + maxIntDigits > MaxDecimalPrecision then
-            throw new IllegalArgumentException(
-              s"Column '$key' requires precision ${maxScale + maxIntDigits} " +
-                s"but Parquet DECIMAL max is $MaxDecimalPrecision. " +
-                s"Reduce scale/integer-part size or split into multiple columns."
-            )
-          val (physical, flbaLength) = decimalPhysicalType(precision)
-          (
-            physical,
-            Some(LogicalTypeAnnotation.decimalType(scale, precision)),
-            flbaLength
-          )
-        else
-          val (p, a) = rankToParquetType(rank)
-          (p, a, None)
-      builder.addField(
-        makeField(key, primitive, Type.Repetition.OPTIONAL, annotation, length)
-      )
+      builder.addField(materialize(key, key, typeByKey.get(key), warned))
     }
     builder.named("root")
   end inferSchemaFromRows
+
+  /**
+   * The type inferred for one column, struct field or list element from its
+   * non-null values. A struct field or list element seen only as null (or a
+   * list seen only empty) is None and becomes STRING, like a null-only column.
+   */
+  private enum Inferred:
+    case Prim(rank: TypeRank, maxScale: Int, maxIntDigits: Int)
+    case Obj(fields: scala.collection.immutable.VectorMap[String, Option[Inferred]])
+    case Seq(element: Option[Inferred])
+
+  private def kindName(t: Inferred): String = t match
+    case Inferred.Prim(rank, _, _) => rank.toString.toUpperCase
+    case Inferred.Obj(_)           => "object"
+    case Inferred.Seq(_)           => "array"
+
+  private def inferValue(
+      v: CellValue,
+      path: String,
+      warned: scala.collection.mutable.Set[String]
+  ): Option[Inferred] = v match
+    case CellValue.Null           => None
+    case CellValue.Struct(fields) =>
+      Some(Inferred.Obj(fields.map((k, x) => k -> inferValue(x, s"$path.$k", warned))))
+    case CellValue.Arr(items) =>
+      val elementPath = s"$path[]"
+      Some(Inferred.Seq(items.foldLeft(Option.empty[Inferred]) { (acc, x) =>
+        mergeOption(acc, inferValue(x, elementPath, warned), elementPath, warned)
+      }))
+    case CellValue.Dec(bd) =>
+      Some(Inferred.Prim(TypeRank.Decimal, bd.scale.max(0), (bd.precision - bd.scale).max(1)))
+    case other => Some(Inferred.Prim(typeRankForValue(other), 0, 0))
+
+  private def mergeOption(
+      a: Option[Inferred],
+      b: Option[Inferred],
+      path: String,
+      warned: scala.collection.mutable.Set[String]
+  ): Option[Inferred] =
+    (a, b) match
+      case (Some(x), Some(y)) => Some(mergeInferred(x, y, path, warned))
+      case _                  => a.orElse(b)
+
+  /**
+   * Widens two inferred types. Scalars widen as before (numeric widening,
+   * otherwise STRING). Objects union their fields and arrays widen their
+   * element. An object or array meeting a different kind (a scalar, or an
+   * array meeting an object) widens the whole column to STRING, and its
+   * nested values are written as JSON text.
+   */
+  private def mergeInferred(
+      a: Inferred,
+      b: Inferred,
+      path: String,
+      warned: scala.collection.mutable.Set[String]
+  ): Inferred =
+    (a, b) match
+      case (Inferred.Prim(ra, sa, ia), Inferred.Prim(rb, sb, ib)) =>
+        val widened = widenTypeRanks(ra, rb)
+        if widened == TypeRank.String && ra != TypeRank.String && warned.add(path)
+        then
+          logger.warn(
+            "column '{}' has mixed types ({} and {}) — falling back to STRING",
+            path,
+            ra,
+            rb
+          )
+        Inferred.Prim(widened, sa.max(sb), ia.max(ib))
+      case (Inferred.Obj(fa), Inferred.Obj(fb)) =>
+        Inferred.Obj(fb.foldLeft(fa) { case (acc, (k, t)) =>
+          acc.updated(k, mergeOption(acc.getOrElse(k, None), t, s"$path.$k", warned))
+        })
+      case (Inferred.Seq(ea), Inferred.Seq(eb)) =>
+        Inferred.Seq(mergeOption(ea, eb, s"$path[]", warned))
+      case (Inferred.Prim(TypeRank.String, _, _), _) => a
+      case _                                         =>
+        if warned.add(path) then
+          logger.warn(
+            "column '{}' mixes {} and {} values — falling back to STRING; " +
+              "objects and arrays in it are written as JSON text",
+            path,
+            kindName(a),
+            kindName(b)
+          )
+        Inferred.Prim(TypeRank.String, 0, 0)
+
+  private def materialize(
+      name: String,
+      path: String,
+      inferred: Option[Inferred],
+      warned: scala.collection.mutable.Set[String]
+  ): Type =
+    inferred match
+      case None                                             => primitiveOf(name, TypeRank.String)
+      case Some(Inferred.Prim(TypeRank.Decimal, scale, ip)) =>
+        val precision = (scale + ip).min(MaxDecimalPrecision).max(1)
+        if scale + ip > MaxDecimalPrecision then
+          throw new IllegalArgumentException(
+            s"Column '$path' requires precision ${scale + ip} " +
+              s"but Parquet DECIMAL max is $MaxDecimalPrecision. " +
+              s"Reduce scale/integer-part size or split into multiple columns."
+          )
+        val (physical, flbaLength) = decimalPhysicalType(precision)
+        makeField(
+          name,
+          physical,
+          Type.Repetition.OPTIONAL,
+          Some(LogicalTypeAnnotation.decimalType(scale.min(precision - 1).max(0), precision)),
+          flbaLength
+        )
+      case Some(Inferred.Prim(rank, _, _)) => primitiveOf(name, rank)
+      case Some(Inferred.Obj(fields))      =>
+        // Parquet has no empty groups: a column only ever seen as {} is
+        // written as the JSON text "{}".
+        if fields.isEmpty then
+          if warned.add(path) then
+            logger.warn(
+              "column '{}' only holds empty objects — writing it as STRING (JSON text)",
+              path
+            )
+          primitiveOf(name, TypeRank.String)
+        else
+          fields
+            .foldLeft(Types.buildGroup(Type.Repetition.OPTIONAL)) { case (group, (k, t)) =>
+              group.addField(materialize(k, s"$path.$k", t, warned))
+            }
+            .named(name)
+      case Some(Inferred.Seq(element)) =>
+        listOf(
+          name,
+          materialize("element", s"$path[]", element, warned),
+          Type.Repetition.OPTIONAL
+        )
+
+  private def primitiveOf(name: String, rank: TypeRank): Type =
+    val (p, a) = rankToParquetType(rank)
+    makeField(name, p, Type.Repetition.OPTIONAL, a, None)
 
   // ── private helpers ───────────────────────────────────────────────────────
 
@@ -237,8 +417,8 @@ private[repositories] object ParquetSchemaBuilder:
             )
       case t if NestedType.isNested(t) =>
         throw new IllegalArgumentException(
-          s"Nested type '$t' (STRUCT/MAP/LIST) is not supported for writing. " +
-            "Flatten the data structure to primitive columns before writing."
+          s"Nested type '$dataType' is not supported for writing: only STRUCT<...> and LIST<...> " +
+            "are (not MAP, or a group layout other than a struct or a standard 3-level list)."
         )
       case other =>
         throw new IllegalArgumentException(
