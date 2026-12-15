@@ -890,4 +890,62 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     result("id") shouldBe CellValue.I64(1L)
     result("flags") shouldBe CellValue.I32(10)
   }
+  // ── footer strings in warnings (CLAUDE.md rule 6) ─────────────────────────
+
+  "ParquetRecordDecoder warnings" should "sanitize a footer column name and cause before they reach a terminal" in {
+    val hostile = "m\u001b]0;pwned\u0007\u001b[2J\nx"
+    val schema  = org.apache.parquet.schema.Types
+      .buildMessage()
+      .required(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT64)
+      .named("id")
+      .optionalGroup()
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.mapType())
+      .repeatedGroup()
+      .required(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY)
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.stringType())
+      .named("key")
+      .optional(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY)
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.stringType())
+      .named("value")
+      .named("key_value")
+      .named(hostile)
+      .named("m")
+    val f = java.nio.file.Files.createTempFile("parqueteer_hostile_map_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val writer = org.apache.parquet.hadoop.example.ExampleParquetWriter
+      .builder(new org.apache.hadoop.fs.Path(f.getAbsolutePath))
+      .withType(schema)
+      .build()
+    try
+      val g = new SimpleGroupFactory(schema).newGroup().append("id", 1L)
+      g.addGroup(hostile).addGroup("key_value").append("key", "k").append("value", "v")
+      writer.write(g)
+    finally writer.close()
+    val name = schema.getType(1).getName
+    name shouldBe hostile
+    // Both decoders reach the warning for this column, and read it as Null.
+    val repo = new HadoopParquetRepository()
+    List(1, 4).foreach { parallelism =>
+      repo
+        .readContent(
+          io.github.yusukensanta.parqueteer.core.models.ParquetFile(
+            io.github.yusukensanta.parqueteer.core.models.LocalPath(f.getAbsolutePath)
+          ),
+          io.github.yusukensanta.parqueteer.core.models.ReadConfig(parallelism = parallelism)
+        )
+        .get
+        .rows
+        .head(name) shouldBe CellValue.Null
+    }
+    val messages = List(
+      ParquetRecordDecoder.undecodableMessage(name),
+      ParquetRecordDecoder.groupLayoutMessage(name, s"bad group $hostile"),
+      ParquetRecordDecoder.groupLayoutMessage(name, null)
+    )
+    messages.foreach { message =>
+      message.exists(c => Character.isISOControl(c)) shouldBe false
+      message should include("pwned")
+    }
+  }
 end ParquetRecordDecoderTest

@@ -267,11 +267,17 @@ private[repositories] object ParquetRecordDecoder:
         CellValue.Null
 
   private def warnUndecodable(name: String): Unit =
-    if warnedVariants.add(s"nested:$name") then
-      logger.warn(
-        s"Column '$name' is a nested group type parqueteer can't decode (a MAP, or a " +
-          "non-standard LIST layout) — emitting Null."
-      )
+    if warnedVariants.add(s"nested:$name") then logger.warn(undecodableMessage(name))
+
+  // The column name comes from the file's footer: sanitized before it reaches a terminal.
+  private[repositories] def undecodableMessage(name: String): String =
+    s"Column '${CellValue.sanitizeInline(name)}' is a nested group type parqueteer can't decode " +
+      "(a MAP, or a non-standard LIST layout) — emitting Null."
+
+  // As undecodableMessage; the cause can quote footer strings too.
+  private[repositories] def groupLayoutMessage(name: String, cause: String): String =
+    s"Column '${CellValue.sanitizeInline(name)}' has a group layout parqueteer can't decode — " +
+      s"emitting Null. Cause: ${CellValue.sanitizeInline(String.valueOf(cause))}"
 
   /**
    * Pre-compute a per-column transformer from the schema. Call once per file
@@ -529,9 +535,7 @@ private[repositories] object ParquetRecordDecoder:
           catch
             case ex: Exception =>
               if warnedVariants.add(s"group-layout:$name") then
-                logger.warn(
-                  s"Column '$name' has a group layout parqueteer can't decode — emitting Null. Cause: ${ex.getMessage}"
-                )
+                logger.warn(groupLayoutMessage(name, ex.getMessage))
               CellValue.Null
       builder += name -> value
       i += 1
