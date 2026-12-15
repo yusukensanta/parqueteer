@@ -233,10 +233,21 @@ private class FilterParserImpl(schema: Option[MessageType]):
   private def parseAtom(): Either[String, Filter] =
     parseColumnName().flatMap { col =>
       peek match
-        case Token.Kw("BETWEEN") => parseBetween(col)
-        case Token.Kw("IN")      => parseIn(col)
-        case Token.Kw("IS")      => parseIsNull(col)
-        case Token.Op(op)        =>
+        case Token.Kw("BETWEEN")                       => parseBetween(col)
+        case Token.Kw("IN")                            => parseIn(col)
+        case Token.Kw("IS")                            => parseIsNull(col)
+        case Token.Id(w) if w.equalsIgnoreCase("LIKE") =>
+          advance()
+          parseLike(col, negated = false)
+        case Token.Kw("NOT") =>
+          advance()
+          peek match
+            case Token.Id(w) if w.equalsIgnoreCase("LIKE") =>
+              advance()
+              parseLike(col, negated = true)
+            case other =>
+              Left(s"Filter parse error: expected LIKE after '$col NOT', got '$other'")
+        case Token.Op(op) =>
           advance()
           parseValue().flatMap(v => buildComparison(col, op, v))
         case other =>
@@ -356,6 +367,77 @@ private class FilterParserImpl(schema: Option[MessageType]):
       val after = if hasNot then "IS NOT" else "IS"
       Left(s"Filter parse error: expected NULL after $after, got '$peek'")
   end parseIsNull
+
+  // LIKE and ESCAPE are matched as identifiers, not reserved keywords, so a column named
+  // "like" or "escape" stays usable; they only have this meaning right after a column
+  // (LIKE) or a LIKE pattern (ESCAPE).
+  private def parseLike(col: String, negated: Boolean): Either[String, Filter] =
+    val op = if negated then "NOT LIKE" else "LIKE"
+    peek match
+      case Token.Str(pattern) =>
+        advance()
+        val escape: Either[String, Option[String]] = peek match
+          case Token.Id(w) if w.equalsIgnoreCase("ESCAPE") =>
+            advance()
+            peek match
+              case Token.Str(e) => advance(); Right(Some(e))
+              case other        =>
+                Left(
+                  s"Filter parse error: ESCAPE in $op on column '$col' takes a double-quoted character, got '$other'"
+                )
+          case _ => Right(None)
+        for
+          e <- escape
+          p <- LikePattern
+            .compile(pattern, e)
+            .left
+            .map(msg => s"Filter parse error: $op on column '$col': $msg")
+          _ <- checkLikeColumn(col, op)
+        yield buildLikeFilter(col, p, negated)
+      case other =>
+        Left(
+          s"Filter parse error: $op on column '$col' takes a double-quoted string pattern, got '$other'"
+        )
+  end parseLike
+
+  // LIKE needs a string column: BINARY that is unannotated or annotated STRING, ENUM or JSON.
+  // Without a schema the column is assumed to be one.
+  private def checkLikeColumn(col: String, op: String): Either[String, Unit] =
+    schema match
+      case None    => Right(())
+      case Some(s) =>
+        resolveField(s, col) match
+          case None => Left(s"Filter parse error: column '$col' not found in schema for $op")
+          case Some(f) if !f.isPrimitive =>
+            Left(s"Filter parse error: $op on group column '$col' is not supported")
+          case Some(f) =>
+            val p        = f.asPrimitiveType()
+            val ann      = Option(p.getLogicalTypeAnnotation)
+            val isString = p.getPrimitiveTypeName == PrimitiveTypeName.BINARY && ann.forall {
+              case _: LogicalTypeAnnotation.StringLogicalTypeAnnotation => true
+              case _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation   => true
+              case _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation   => true
+              case _                                                    => false
+            }
+            if isString then Right(())
+            else
+              val kind = ann.fold(p.getPrimitiveTypeName.toString)(a =>
+                s"${p.getPrimitiveTypeName} ${CellValue.sanitizeInline(a.toString)}"
+              )
+              Left(s"Filter parse error: $op requires a string column; '$col' is $kind")
+  end checkLikeColumn
+
+  // The non-null test is part of the predicate so that NOT ( ... LIKE ... ) inverts it into
+  // "IS NULL OR NOT LIKE", as NOT does for other comparisons, consistently at the record,
+  // statistics and dictionary levels.
+  private def buildLikeFilter(col: String, pattern: LikePattern, negated: Boolean): Filter =
+    new Filter:
+      def toPredicate(vcc: ValueCodecConfiguration): FilterPredicate =
+        val c = FilterApi.binaryColumn(col)
+        FilterApi.and(
+          FilterApi.notEq(c, null.asInstanceOf[Binary]),
+          FilterApi.userDefined(c, new LikePredicate(pattern, negated))
+        )
 
   // ── Filter construction ───────────────────────────────────────────────────
 

@@ -24,7 +24,7 @@ Not a query engine — no SQL, joins, or aggregations; use [DuckDB](https://duck
 - 🚀 **No cluster required** - single JVM process, no Spark setup
 - ☁️ **Cloud storage** - S3, GCS, and Azure out of the box
 - 📊 **Multiple output formats** - table, JSON, CSV, Markdown, NDJSON, LTSV
-- 🔍 **Filtering** - SQL-like expressions with BETWEEN, IN, IS NULL, nested columns
+- 🔍 **Filtering** - SQL-like expressions with BETWEEN, IN, IS NULL, LIKE, nested columns
 - 🛠️ **Format conversion** - CSV/JSON ↔ Parquet
 - 🔎 **Glob patterns** - match multiple files with `*`, `?`, `[]`, `{}` on local paths and S3, GCS, and Azure
 - 🔀 **Schema diff** - compare schemas of two Parquet files
@@ -75,6 +75,9 @@ parqueteer read data.parquet --filter "deleted_at IS NULL"
 parqueteer read data.parquet --filter "address.city = 'Tokyo'"  # nested column
 parqueteer read data.parquet --filter 'event_date >= "2026-01-01"'  # DATE/TIMESTAMP columns take ISO-8601
 parqueteer read data.parquet --filter 'ts BETWEEN "2026-01-01T00:00:00Z" AND "2026-02-01T00:00:00Z"'
+parqueteer read data.parquet --filter 'path LIKE "logs/2026/%"'  # % any run, _ one character; case-sensitive
+parqueteer read data.parquet --filter 'code NOT LIKE "A__-%"'    # NULL matches neither LIKE nor NOT LIKE
+parqueteer read data.parquet --filter 'label LIKE "100!%%" ESCAPE "!"'  # ESCAPE makes !% and !_ literal
 
 # Output formats: table (default), json, csv, pretty, markdown, ndjson, ltsv
 parqueteer read data.parquet --format json
