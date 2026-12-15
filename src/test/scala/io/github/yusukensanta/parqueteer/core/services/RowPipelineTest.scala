@@ -1,11 +1,17 @@
 package io.github.yusukensanta.parqueteer.core.services
 
 import io.github.yusukensanta.parqueteer.core.models.CellValue
+import org.scalatest.concurrent.{Signaler, ThreadSignaler, TimeLimits}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.SpanSugar.*
 import java.util.concurrent.atomic.AtomicInteger
 
-class RowPipelineTest extends AnyFlatSpec with Matchers:
+class RowPipelineTest extends AnyFlatSpec with Matchers with TimeLimits:
+
+  // Interrupts the test thread on timeout so a pipeline that hangs on
+  // queue.take() fails the test instead of stalling the whole suite.
+  given Signaler = ThreadSignaler
 
   private def row(id: Int): Map[String, CellValue] = Map("id" -> CellValue.I64(id.toLong))
 
@@ -80,5 +86,83 @@ class RowPipelineTest extends AnyFlatSpec with Matchers:
     result shouldBe Right(1000L)
     // 50 copies of each item's id, items strictly in order, nothing lost or reordered.
     consumed.toList shouldBe items.flatMap(i => List.fill(50)(i))
+  }
+
+  it should "rethrow an exception thrown by fetchOne instead of hanging, under concurrent fetch" in {
+    val thrown = failAfter(10.seconds) {
+      intercept[IllegalStateException] {
+        RowPipeline.run(List(1, 2, 3), parallelism = 2) { (item, sink) =>
+          if item == 2 then throw new IllegalStateException("fetch blew up")
+          sink(row(item)); Right(1L)
+        }(_ => ())
+      }
+    }
+    thrown.getMessage shouldBe "fetch blew up"
+  }
+
+  it should "rethrow an exception thrown mid-item, after rows were already queued" in {
+    val consumed = new AtomicInteger(0)
+    val thrown   = failAfter(10.seconds) {
+      intercept[RuntimeException] {
+        RowPipeline.run(List(1, 2), parallelism = 2, queueCapacity = 2) { (item, sink) =>
+          (1 to 10).foreach(_ => sink(row(item)))
+          if item == 1 then throw new RuntimeException("mid-stream failure")
+          Right(10L)
+        }(_ => consumed.incrementAndGet(): Unit)
+      }
+    }
+    thrown.getMessage shouldBe "mid-stream failure"
+    // Item 1's rows that made it onto the queue are consumed before the throw.
+    consumed.get shouldBe 10
+  }
+
+  it should "propagate an exception thrown by consume without leaving producers blocked" in {
+    val started  = new AtomicInteger(0)
+    val finished = new AtomicInteger(0)
+    val thrown   = failAfter(10.seconds) {
+      intercept[IllegalArgumentException] {
+        RowPipeline.run((1 to 4).toList, parallelism = 4, queueCapacity = 1) { (item, sink) =>
+          started.incrementAndGet()
+          try
+            (1 to 100).foreach(_ => sink(row(item)))
+            Right(100L)
+          finally finished.incrementAndGet(): Unit
+        }(_ => throw new IllegalArgumentException("consumer rejected row"))
+      }
+    }
+    thrown.getMessage shouldBe "consumer rejected row"
+    // Every worker that started must have been released (interrupted out of
+    // its blocked put) rather than left parked on a queue no one reads.
+    failAfter(5.seconds) {
+      while finished.get < started.get do Thread.sleep(10)
+    }
+    started.get should be > 0
+  }
+
+  it should "not leak an InterruptedException from a worker blocked on its final put" in {
+    // Item 1 fills its queue to capacity and then blocks putting DoneEvent
+    // while the consumer is still waiting on item 0, which fails. The
+    // consumer's shutdownNow() then interrupts that blocked put.
+    val uncaught   = new java.util.concurrent.atomic.AtomicReference[Throwable](null)
+    val prev       = Thread.getDefaultUncaughtExceptionHandler
+    val item1Ready = new java.util.concurrent.CountDownLatch(1)
+    Thread.setDefaultUncaughtExceptionHandler((_, t) => uncaught.set(t))
+    try
+      val result = failAfter(10.seconds) {
+        RowPipeline.run(List(0, 1), parallelism = 2, queueCapacity = 1) { (item, sink) =>
+          if item == 0 then
+            item1Ready.await()
+            Thread.sleep(50) // let item 1 reach its blocking put
+            Left("item 0 failed")
+          else
+            sink(row(item))
+            item1Ready.countDown()
+            Right(1L)
+        }(_ => ())
+      }
+      result shouldBe Left("item 0 failed")
+      Thread.sleep(200)
+      uncaught.get shouldBe null
+    finally Thread.setDefaultUncaughtExceptionHandler(prev)
   }
 end RowPipelineTest

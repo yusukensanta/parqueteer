@@ -22,7 +22,9 @@ import java.util.concurrent.{ArrayBlockingQueue, Executors}
  * One item failing aborts the whole run (its error is returned, `consume`
  * stops being called) — merges and conversions produce a single output, so
  * a partial result from a missing file would be silently wrong data, not a
- * best-effort report.
+ * best-effort report. An exception thrown by `fetchOne` (or by the sink it
+ * feeds) is rethrown on the caller's thread, as in the sequential path,
+ * rather than leaving the consumer blocked on a queue no one will fill.
  */
 object RowPipeline:
 
@@ -30,6 +32,7 @@ object RowPipeline:
   private case class RowEvent(row: Map[String, CellValue]) extends Event[Nothing]
   private case class DoneEvent(count: Long)                extends Event[Nothing]
   private case class ErrorEvent[E](err: E)                 extends Event[E]
+  private case class CrashEvent(cause: Throwable)          extends Event[Nothing]
 
   def run[A, E](
       items: List[A],
@@ -60,9 +63,24 @@ object RowPipeline:
     try
       items.zipWithIndex.foreach { case (item, idx) =>
         pool.execute { () =>
-          fetchOne(item, row => queues(idx).put(RowEvent(row))) match
-            case Right(n)  => queues(idx).put(DoneEvent(n))
-            case Left(err) => queues(idx).put(ErrorEvent(err))
+          // Every exit path must leave a terminal event on the queue: the
+          // consumer blocks on take() until it sees one, so a throw that
+          // skipped it would hang the run forever.
+          try
+            val terminal: Event[E] =
+              try
+                fetchOne(item, row => queues(idx).put(RowEvent(row))) match
+                  case Right(n)  => DoneEvent(n)
+                  case Left(err) => ErrorEvent(err)
+              catch
+                case ie: InterruptedException => throw ie
+                case t: Throwable             => CrashEvent(t)
+            queues(idx).put(terminal)
+          catch
+            // shutdownNow() interrupted us — while fetching, or while blocked
+            // putting the terminal event on a full queue — because the
+            // consumer already stopped; no one will read this queue again.
+            case _: InterruptedException => Thread.currentThread().interrupt()
         }
       }
       var total              = 0L
@@ -73,7 +91,9 @@ object RowPipeline:
           case RowEvent(row)   => consume(row)
           case DoneEvent(n)    => total += n; idx += 1
           case ErrorEvent(err) => failure = Some(err)
+          case CrashEvent(t)   => throw t
       failure.toLeft(total)
     finally pool.shutdownNow()
+    end try
   end runPipelined
 end RowPipeline
