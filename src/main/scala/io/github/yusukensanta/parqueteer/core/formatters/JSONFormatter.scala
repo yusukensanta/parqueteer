@@ -1,11 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.formatters
 
-import io.github.yusukensanta.parqueteer.core.models.{
-  CellValue,
-  FileContent,
-  FileMetadata,
-  ParquetSchema
-}
+import io.github.yusukensanta.parqueteer.core.models.{FileContent, FileMetadata, ParquetSchema}
 import io.circe.{Encoder, Json}
 import io.circe.syntax.*
 import io.circe.generic.semiauto.*
@@ -18,7 +13,7 @@ class JSONFormatter extends OutputFormatter:
       schema: Option[ParquetSchema]
   ): String =
     val json = Json.obj(
-      "rows"          -> Json.arr(content.rows.map(encodeRow)*),
+      "rows"          -> Json.arr(content.rows.map(JsonEncoder.encodeRow)*),
       "totalRows"     -> Json.fromLong(content.totalRows),
       "isPartial"     -> Json.fromBoolean(content.isPartial),
       "displayedRows" -> Json.fromInt(content.rows.size)
@@ -37,11 +32,6 @@ class JSONFormatter extends OutputFormatter:
 
   override def formatMetadata(metadata: FileMetadata): String =
     metadata.asJson.noSpaces
-
-  private def encodeRow(row: Map[String, CellValue]): Json =
-    Json.fromFields(
-      row.view.mapValues(JsonEncoder.encode)
-    )
 
 end JSONFormatter
 

@@ -7,6 +7,10 @@ import io.github.yusukensanta.parqueteer.core.models.CellValue
 // because RFC 8259 disallows them as number literals. Downstream consumers must handle string fallback.
 object JsonEncoder:
 
+  /** Encodes one row as a JSON object, keeping the row's column order. */
+  def encodeRow(row: Map[String, CellValue]): Json =
+    Json.fromFields(row.view.mapValues(encode))
+
   def encode(value: CellValue): Json = value match
     case CellValue.Null   => Json.Null
     case CellValue.Str(s) => Json.fromString(s)

@@ -9,11 +9,7 @@ class NDJSONFormatter extends OutputFormatter:
       content: FileContent,
       schema: Option[ParquetSchema]
   ): String =
-    content.rows.map { row =>
-      val fields =
-        row.view.mapValues(JsonEncoder.encode)
-      Json.obj(fields.toSeq*).noSpaces + "\n"
-    }.mkString
+    content.rows.map(row => JsonEncoder.encodeRow(row).noSpaces + "\n").mkString
 
   override def formatSchema(schema: ParquetSchema): String =
     schema.columns.map { col =>
