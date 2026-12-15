@@ -166,6 +166,17 @@ class ParquetService(
   ): Either[ParqueteerError, Long] =
     merges.convertParquetFile(inputPath, outputPath, conversionConfig)
 
+  /**
+   * Opens a new output at `outputPath` (local path or cloud URI) and hands its
+   * raw stream to `write` — the text side of parquet → csv/json/ndjson
+   * conversion. Refuses an existing output (OutputExists) before writing and
+   * deletes the partial output when the write fails.
+   */
+  def writeTextOutput(outputPath: String)(
+      write: java.io.OutputStream => Either[ParqueteerError, Long]
+  ): Either[ParqueteerError, Long] =
+    parseLocation(outputPath).flatMap(streamWrite.writeNewOutput(_)(write))
+
   def getStats(path: String): Either[ParqueteerError, FileStats] =
     for
       location <- parseLocation(path)

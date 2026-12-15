@@ -35,6 +35,66 @@ class WriteCommandsTest extends CliTestSupport:
     finally java.nio.file.Files.deleteIfExists(tmpFile)
   }
 
+  it should "stream parquet to text output at a cloud URI through the repository" in {
+    val sink = new java.io.ByteArrayOutputStream()
+    val repo = new FakeParquetRepository():
+      override def createOutputStream(
+          location: StorageLocation
+      ): scala.util.Try[java.io.OutputStream] =
+        location shouldBe S3Location("bucket", "out/data.csv")
+        scala.util.Success(sink)
+    val result = WriteCommands.performConvert(
+      newService(repo),
+      "input.parquet",
+      "s3://bucket/out/data.csv",
+      ConversionConfig()
+    )
+    result shouldBe Right(())
+    sink.toString("UTF-8").linesIterator.toList shouldBe List("id,name", "1,Alice")
+  }
+
+  it should "refuse an existing cloud text output with OutputExists" in {
+    var opened = false
+    val repo   = new FakeParquetRepository():
+      override def outputExists(location: StorageLocation): scala.util.Try[Boolean] =
+        scala.util.Success(true)
+      override def createOutputStream(
+          location: StorageLocation
+      ): scala.util.Try[java.io.OutputStream] =
+        opened = true
+        scala.util.Success(new java.io.ByteArrayOutputStream())
+    val result = WriteCommands.performConvert(
+      newService(repo),
+      "input.parquet",
+      "gs://bucket/data.ndjson",
+      ConversionConfig()
+    )
+    result shouldBe Left(ParqueteerError.OutputExists("gs://bucket/data.ndjson"))
+    opened shouldBe false
+  }
+
+  it should "delete a partial cloud text output when the read fails" in {
+    var deleted: List[String] = Nil
+    val repo                  = new FakeParquetRepository(
+      contentResult = scala.util.Failure(new java.io.IOException("corrupt footer"))
+    ):
+      override def createOutputStream(
+          location: StorageLocation
+      ): scala.util.Try[java.io.OutputStream] =
+        scala.util.Success(new java.io.ByteArrayOutputStream())
+      override def deleteFile(location: StorageLocation): scala.util.Try[Unit] =
+        deleted = deleted :+ location.path
+        scala.util.Success(())
+    val result = WriteCommands.performConvert(
+      newService(repo),
+      "input.parquet",
+      "s3://bucket/out.json",
+      ConversionConfig()
+    )
+    result.isLeft shouldBe true
+    deleted shouldBe List(S3Location("bucket", "out.json").path)
+  }
+
   // ── executeMerge ───────────────────────────────────────────────────────
 
   "executeMerge" should "reject unwritable cloud-like but check local paths" in

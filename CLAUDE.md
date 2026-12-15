@@ -42,6 +42,7 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
 - `config/`: config file loading.
 - `core/`: `models`, `parsers`, `filters`, `formatters`, `repositories` (file and cloud I/O), `services`, `cloud` (credentials), `util`.
 - `src/main/scala/scopt/`: a single introspection helper that must live in scopt's package; `CliSpecTest` pins what it returns.
+- `src/main/scala/com/github/mjakubowski84/parquet4s/`: a bridge to parquet4s's `protected[parquet4s]` filter conversion, used by the parallel reader.
 - `src/test/.../fuzz/` and `.clusterfuzzlite/`: fuzz targets run on PRs by `cflite_pr.yml`.
 
 ## Rules

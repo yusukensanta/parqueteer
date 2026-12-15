@@ -4,6 +4,7 @@ import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, RowLimiter}
 import com.github.mjakubowski84.parquet4s.{
   Filter,
+  FilterCompatBridge,
   ParquetReader,
   Path as Parquet4sPath,
   RowParquetRecord
@@ -125,22 +126,24 @@ class HadoopParquetRepository(
         val blocks     = footer.blocks
         val totalRows  = blocks.map(_.getRowCount).sum
 
-        // filter forces sequential: parquet4s evaluates predicates during
-        // deserialization, not at page-selection time, so parallel reads can't
-        // short-circuit and the overhead exceeds any concurrency benefit.
-        val useParallel               = config.parallelism > 1 && config.filter.isEmpty
         val (rows, hasMoreAfterLimit) =
-          if useParallel then
-            (
-              ParallelRowGroupReader.read(
-                hadoopPath,
-                hadoopConfig,
-                config,
-                fileSchema,
-                blocks,
-                footer.metadata
-              ),
-              false
+          if config.parallelism > 1 then
+            // A filter is applied per row group inside the parallel reader,
+            // with the same parquet-mr record filter the sequential reader uses.
+            val recordFilter = config.filter.map { expr =>
+              FilterCompatBridge.toFilterCompat(
+                parseFilter(expr, fileSchema),
+                ParquetReader.Options(hadoopConf = hadoopConfig)
+              )
+            }
+            ParallelRowGroupReader.read(
+              hadoopPath,
+              hadoopConfig,
+              config,
+              fileSchema,
+              blocks,
+              footer.metadata,
+              recordFilter
             )
           else
             val path4s    = Parquet4sPath(file.location.path)
@@ -215,19 +218,7 @@ class HadoopParquetRepository(
       fileSchema: MessageType
   ): com.github.mjakubowski84.parquet4s.ParquetIterable[RowParquetRecord] =
     val filter = config.filter
-      .map { expr =>
-        import io.github.yusukensanta.parqueteer.core.filters.FilterParser
-        FilterParser
-          .parseWithSchema(expr, fileSchema)
-          .fold(
-            err =>
-              throw new ParqueteerError.FilterParseException(
-                expr,
-                err.message
-              ),
-            identity
-          )
-      }
+      .map(parseFilter(_, fileSchema))
       .getOrElse(Filter.noopFilter)
     config.columns match
       case Some(cols) if cols.nonEmpty =>
@@ -245,6 +236,19 @@ class HadoopParquetRepository(
           .read(path4s)
 
   end openParquetReader
+
+  private def parseFilter(expr: String, fileSchema: MessageType): Filter =
+    import io.github.yusukensanta.parqueteer.core.filters.FilterParser
+    FilterParser
+      .parseWithSchema(expr, fileSchema)
+      .fold(
+        err =>
+          throw new ParqueteerError.FilterParseException(
+            expr,
+            err.message
+          ),
+        identity
+      )
 
   // Size + mtime for FileMetadata. Takes no Configuration/FileSystem — for
   // local paths this is the only extra Hadoop touch readFileInfo needed
@@ -555,6 +559,28 @@ class HadoopParquetRepository(
           Try {
             val path = new HadoopPath(location.path)
             path.getFileSystem(hadoopConfig).exists(path)
+          }
+        }
+
+  override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+    location match
+      case LocalPath(p) =>
+        Try {
+          val path = java.nio.file.Paths.get(p)
+          Option(path.toAbsolutePath.getParent).foreach(java.nio.file.Files.createDirectories(_))
+          java.nio.file.Files.newOutputStream(
+            path,
+            java.nio.file.StandardOpenOption.CREATE_NEW,
+            java.nio.file.StandardOpenOption.WRITE
+          )
+        }
+      case _ =>
+        // The same FileSystem and Configuration as the parquet writer; create
+        // with overwrite = false refuses an existing object.
+        withHadoopConfig(location) { hadoopConfig =>
+          Try {
+            val path = new HadoopPath(location.path)
+            path.getFileSystem(hadoopConfig).create(path, false)
           }
         }
 

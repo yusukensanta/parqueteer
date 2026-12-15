@@ -428,11 +428,10 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "fall back to sequential when filter is set (no parallel + filter)" taggedAs IntegrationTest in {
+  it should "apply a filter in parallel mode" taggedAs IntegrationTest in {
     val loc = LocalPath(tempFile().getAbsolutePath)
     repo.writeContent(loc, sampleData, None).isSuccess shouldBe true
 
-    // filter = Some(...) forces sequential path even with parallelism > 1
     val result = repo.readContent(
       ParquetFile(loc),
       ReadConfig(parallelism = 4, filter = Some("""name = "Alice""""))
@@ -1089,6 +1088,75 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "treat a leaf under a null optional struct as null for nested IS NULL and IS NOT NULL" taggedAs IntegrationTest in {
+    // parquet-mr's record filter sees a leaf whose definition level is below its maximum as
+    // null, whether the leaf itself or an enclosing optional struct is the null level. So a
+    // row whose whole address struct is null matches address.city IS NULL, and never IS NOT NULL.
+    import org.apache.parquet.hadoop.example.ExampleParquetWriter
+    import org.apache.parquet.schema.MessageTypeParser
+    import org.apache.parquet.example.data.simple.SimpleGroupFactory
+
+    val nestedSchema = MessageTypeParser.parseMessageType(
+      """message root {
+        |  required int64 id;
+        |  optional group address {
+        |    optional binary city (STRING);
+        |    optional int32 zip;
+        |  }
+        |}""".stripMargin
+    )
+    val f       = tempFile()
+    val factory = new SimpleGroupFactory(nestedSchema)
+    val writer  = ExampleParquetWriter
+      .builder(new org.apache.hadoop.fs.Path(f.getAbsolutePath))
+      .withType(nestedSchema)
+      .withConf(new org.apache.hadoop.conf.Configuration())
+      .build()
+    // 1: both leaves set; 2: city null; 3: address struct null; 4: zip null
+    val rows = List(
+      (1L, Some((Some("Tokyo"), Some(100)))),
+      (2L, Some((None, Some(200)))),
+      (3L, None),
+      (4L, Some((Some("Osaka"), None)))
+    )
+    rows.foreach { case (id, address) =>
+      val g = factory.newGroup()
+      g.add("id", id)
+      address.foreach { case (city, zip) =>
+        val a = g.addGroup("address")
+        city.foreach(a.add("city", _))
+        zip.foreach(a.add("zip", _))
+      }
+      writer.write(g)
+    }
+    writer.close()
+    val loc = LocalPath(f.getAbsolutePath)
+
+    def ids(filter: String, parallelism: Int): List[Long] =
+      repo
+        .readContent(ParquetFile(loc), ReadConfig(filter = Some(filter), parallelism = parallelism))
+        .get
+        .rows
+        .map(_("id"))
+        .collect { case CellValue.I64(l) => l }
+        .sorted
+
+    val cases = List(
+      "address.city IS NULL"                               -> List(2L, 3L),
+      "address.city IS NOT NULL"                           -> List(1L, 4L),
+      "address.zip IS NULL"                                -> List(3L, 4L),
+      "address.zip IS NOT NULL"                            -> List(1L, 2L),
+      "address.city IS NULL AND address.zip IS NOT NULL"   -> List(2L),
+      "address.city IS NULL AND address.zip IS NULL"       -> List(3L),
+      "NOT address.city IS NULL"                           -> List(1L, 4L),
+      """address.city IS NULL OR address.city = "Osaka"""" -> List(2L, 3L, 4L)
+    )
+    for
+      parallelism        <- List(1, 4)
+      (filter, expected) <- cases
+    do withClue(s"$filter (parallelism $parallelism)")(ids(filter, parallelism) shouldBe expected)
+  }
+
   // ── Cloud auth error mapping (#H3) ─────────────────────────────────────
 
   "HadoopParquetRepository" should "wrap S3 auth failure as CloudAuthException" in {
@@ -1536,5 +1604,29 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     val rows = (1 to 2000).map(i => Map("id" -> CellValue.I64(i.toLong))).toList
     repo.writeContent(loc, rows, None, WriteConfig(pageSize = 1024)).isSuccess shouldBe true
     repo.readContent(ParquetFile(loc), ReadConfig()).get.rows should have length 2000
+  }
+
+  "HadoopParquetRepository.createOutputStream" should "create a new local file, including missing parent directories" taggedAs IntegrationTest in {
+    val dir = Files.createTempDirectory("parqueteer_out_")
+    val out = dir.resolve("nested/out.csv")
+    try
+      val os = repo.createOutputStream(LocalPath(out.toString)).get
+      try os.write("a\n".getBytes("UTF-8"))
+      finally os.close()
+      Files.readString(out) shouldBe "a\n"
+    finally
+      Files.deleteIfExists(out)
+      Files.deleteIfExists(out.getParent)
+      Files.deleteIfExists(dir)
+  }
+
+  it should "refuse to open an existing local file" taggedAs IntegrationTest in {
+    val existing = Files.createTempFile("parqueteer_out_", ".csv")
+    try
+      Files.writeString(existing, "keep")
+      val res = repo.createOutputStream(LocalPath(existing.toString))
+      res.failed.get shouldBe a[java.nio.file.FileAlreadyExistsException]
+      Files.readString(existing) shouldBe "keep"
+    finally Files.deleteIfExists(existing)
   }
 end ParquetRepositoryIntegrationTest
