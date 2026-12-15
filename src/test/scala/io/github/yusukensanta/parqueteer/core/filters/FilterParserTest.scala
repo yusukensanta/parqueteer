@@ -160,8 +160,8 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     result.left.toOption.get.message should include("Filter parse error")
   }
 
-  it should "return Left when numeric operator is applied to string value" in {
-    val result = FilterParser.parse("""name > "Alice"""")
+  it should "return Left when an ordered operator is applied to a boolean value" in {
+    val result = FilterParser.parse("active > true")
     result.isLeft shouldBe true
     result.left.toOption.get.message should include("requires a numeric value")
   }
