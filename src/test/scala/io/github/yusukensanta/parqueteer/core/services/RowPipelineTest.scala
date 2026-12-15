@@ -1,11 +1,17 @@
 package io.github.yusukensanta.parqueteer.core.services
 
 import io.github.yusukensanta.parqueteer.core.models.CellValue
+import org.scalatest.concurrent.{Signaler, ThreadSignaler, TimeLimits}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.SpanSugar.*
 import java.util.concurrent.atomic.AtomicInteger
 
-class RowPipelineTest extends AnyFlatSpec with Matchers:
+class RowPipelineTest extends AnyFlatSpec with Matchers with TimeLimits:
+
+  // Interrupts the test thread on timeout so a pipeline that hangs on
+  // queue.take() fails the test instead of stalling the whole suite.
+  given Signaler = ThreadSignaler
 
   private def row(id: Int): Map[String, CellValue] = Map("id" -> CellValue.I64(id.toLong))
 
@@ -80,5 +86,45 @@ class RowPipelineTest extends AnyFlatSpec with Matchers:
     result shouldBe Right(1000L)
     // 50 copies of each item's id, items strictly in order, nothing lost or reordered.
     consumed.toList shouldBe items.flatMap(i => List.fill(50)(i))
+  }
+
+  it should "rethrow an exception thrown by fetchOne instead of hanging, under concurrent fetch" in {
+    val thrown = failAfter(10.seconds) {
+      intercept[IllegalStateException] {
+        RowPipeline.run(List(1, 2, 3), parallelism = 2) { (item, sink) =>
+          if item == 2 then throw new IllegalStateException("fetch blew up")
+          sink(row(item)); Right(1L)
+        }(_ => ())
+      }
+    }
+    thrown.getMessage shouldBe "fetch blew up"
+  }
+
+  it should "rethrow an exception thrown mid-item, after rows were already queued" in {
+    val consumed = new AtomicInteger(0)
+    val thrown   = failAfter(10.seconds) {
+      intercept[RuntimeException] {
+        RowPipeline.run(List(1, 2), parallelism = 2, queueCapacity = 2) { (item, sink) =>
+          (1 to 10).foreach(_ => sink(row(item)))
+          if item == 1 then throw new RuntimeException("mid-stream failure")
+          Right(10L)
+        }(_ => consumed.incrementAndGet(): Unit)
+      }
+    }
+    thrown.getMessage shouldBe "mid-stream failure"
+    // Item 1's rows that made it onto the queue are consumed before the throw.
+    consumed.get shouldBe 10
+  }
+
+  it should "propagate an exception thrown by consume without leaving producers blocked" in {
+    val thrown = failAfter(10.seconds) {
+      intercept[IllegalArgumentException] {
+        RowPipeline.run((1 to 4).toList, parallelism = 4, queueCapacity = 1) { (item, sink) =>
+          (1 to 100).foreach(_ => sink(row(item)))
+          Right(100L)
+        }(_ => throw new IllegalArgumentException("consumer rejected row"))
+      }
+    }
+    thrown.getMessage shouldBe "consumer rejected row"
   }
 end RowPipelineTest
