@@ -321,7 +321,15 @@ parqueteer config
 parqueteer config --validate
 ```
 
-> **Note:** The config file (`~/.parqueteer/config.yaml`) is parsed and validated but settings are not yet applied at runtime. Use environment variables below to control defaults.
+The config file (`~/.parqueteer/config.yaml`) only needs the settings you want
+to change; omitted fields and sections keep their defaults:
+
+```yaml
+output:
+  max_rows: 1000   # default --limit for read and convert
+```
+
+> **Note:** `output.max_rows` is the only setting applied at runtime so far; the others are parsed and validated but not yet applied. Use environment variables below to control defaults.
 
 ### Shell Completions
 

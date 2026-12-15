@@ -1,7 +1,8 @@
 package io.github.yusukensanta.parqueteer.config
 
 import io.circe.{ACursor, Decoder, Encoder, JsonObject}
-import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.derivation.{Configuration, ConfiguredDecoder}
+import io.circe.generic.semiauto.deriveEncoder
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import java.nio.file.{Files, Path, Paths}
 import scala.util.{Success, Try}
@@ -73,27 +74,34 @@ object AppConfig:
       })
     })
 
-  given Decoder[S3Config]    = deriveDecoder[S3Config].prepare(normalizeKeys)
+  // Every field has a default, and a config file should only need the
+  // settings the user wants to change: a missing field or section falls back
+  // to its default instead of failing the whole file (plain deriveDecoder
+  // ignores defaults, so `output: {max_rows: 10}` used to be rejected with
+  // "Missing required field .cloud").
+  private given Configuration = Configuration.default.withDefaults
+
+  given Decoder[S3Config]    = ConfiguredDecoder.derived[S3Config].prepare(normalizeKeys)
   given Encoder[S3Config]    = deriveEncoder[S3Config]
-  given Decoder[GCSConfig]   = deriveDecoder[GCSConfig].prepare(normalizeKeys)
+  given Decoder[GCSConfig]   = ConfiguredDecoder.derived[GCSConfig].prepare(normalizeKeys)
   given Encoder[GCSConfig]   = deriveEncoder[GCSConfig]
-  given Decoder[AzureConfig] = deriveDecoder[AzureConfig].prepare(normalizeKeys)
+  given Decoder[AzureConfig] = ConfiguredDecoder.derived[AzureConfig].prepare(normalizeKeys)
   given Encoder[AzureConfig] = deriveEncoder[AzureConfig]
-  given Decoder[CloudConfig] = deriveDecoder[CloudConfig].prepare(normalizeKeys)
+  given Decoder[CloudConfig] = ConfiguredDecoder.derived[CloudConfig].prepare(normalizeKeys)
   given Encoder[CloudConfig] = deriveEncoder[CloudConfig]
 
   given Decoder[OutputConfig] =
-    deriveDecoder[OutputConfig].prepare(normalizeKeys)
+    ConfiguredDecoder.derived[OutputConfig].prepare(normalizeKeys)
   given Encoder[OutputConfig] = deriveEncoder[OutputConfig]
 
   given Decoder[PerformanceConfig] =
-    deriveDecoder[PerformanceConfig].prepare(normalizeKeys)
+    ConfiguredDecoder.derived[PerformanceConfig].prepare(normalizeKeys)
   given Encoder[PerformanceConfig] = deriveEncoder[PerformanceConfig]
 
   given Decoder[LoggingConfig] =
-    deriveDecoder[LoggingConfig].prepare(normalizeKeys)
+    ConfiguredDecoder.derived[LoggingConfig].prepare(normalizeKeys)
   given Encoder[LoggingConfig] = deriveEncoder[LoggingConfig]
-  given Decoder[AppConfig]     = deriveDecoder[AppConfig].prepare(normalizeKeys)
+  given Decoder[AppConfig]     = ConfiguredDecoder.derived[AppConfig].prepare(normalizeKeys)
   given Encoder[AppConfig]     = deriveEncoder[AppConfig]
 
 end AppConfig
