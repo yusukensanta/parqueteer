@@ -25,9 +25,15 @@ private[services] class RawToParquetWriter(
   ): Either[ParqueteerError, Unit] =
     for
       location <- parseLocation(path)
-      _        <- repository
-        .writeContent(location, data, schema, writeConfig)
-        .toParqueteerError
+      // Same failure handling as the streaming paths: a row that fails
+      // mid-write (e.g. a value the explicit schema can't coerce) still lets
+      // the writer close and emit a footer, leaving a valid-looking but
+      // truncated file — delete it, unless the failure was the output already
+      // existing (that file isn't ours to remove).
+      _ <- handleStreamWriteResult(
+        location,
+        repository.writeContent(location, data, schema, writeConfig).map(_ => data.size.toLong)
+      )
     yield ()
 
   def readDataFile(
