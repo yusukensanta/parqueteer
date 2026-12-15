@@ -104,6 +104,12 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
     rows(1)("name") shouldBe CellValue.Str("x")
   }
 
+  it should "reject a quoted-empty-only line in a multi-column file as a short row" in {
+    // Per RFC 4180 a line holding only "" is a one-field record, not a blank
+    // line, so in a two-column file it is a field-count mismatch.
+    an[IllegalArgumentException] should be thrownBy CsvParser.parse("a,b\n\"\"\n1,2\n")
+  }
+
   it should "keep a quoted empty single-column row in the incremental parser" in {
     CsvParser
       .parseRecordsIncremental(Iterator("name", "\"\"", "", "x"))
