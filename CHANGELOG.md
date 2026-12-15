@@ -25,17 +25,17 @@ Changes since v0.10.195.
 
 ### Changed
 - `read --parallel` stays parallel when `--filter` is set instead of falling back to a sequential read (#642)
-- The error for `IS NULL` on a struct column now suggests testing a leaf instead (e.g. `addr.city IS NULL`) (#641)
+- The error for `IS NULL` on a group column now suggests testing a leaf instead (e.g. `addr.city IS NULL`); a row whose whole struct is null matches `addr.city IS NULL` (#641)
 - JSON objects and arrays in input are no longer written as JSON text in a STRING column, unless a column mixes them with scalars (#639)
 - `read` returns STRUCT columns and LIST columns (standard and legacy layouts) as nested JSON objects and arrays instead of `null`, the first element or a `[a, b]` string; a repeated field nested in a group reads as an array of all its values, the same with or without `--parallel` (#639)
 - `read` without `--parallel` now decodes columns the way `--parallel` does: a FIXED_LEN_BYTE_ARRAY column other than DECIMAL (UUID, FLOAT16, hashes) is bytes instead of garbled text, and a MAP column is `null` (with a warning) instead of its internal `MapParquetRecord(...)` text (#639)
 - Config files may omit fields and whole sections (#629)
 
 ### Fixed
-- `read --parallel` on a file with more than one row group returned the first row group repeated instead of the file's rows (#642)
+- `read --parallel`, with or without `--filter`, returned the first row group repeated instead of the file's rows on any file with more than one row group (#642)
 - `config --validate` exits non-zero on an unparsable config file (#635)
 - Pipelined cloud fetch workers surface their exceptions instead of hanging (#630)
-- Never overwrite an existing output, and delete the partial output of a failed write (#631)
+- Never overwrite an existing output, and delete the partial output of a failed write; every write path now refuses an existing output with exit 8 (`write` from JSON used to exit 1) (#631)
 - Terminal control codes in column names and footer metadata are stripped from text output (#632)
 - CSV rows with a single column whose value is a quoted empty string are kept (#633)
 
