@@ -78,19 +78,41 @@ class ParallelFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPr
 
   "readContent" should "return the same rows, order and isPartial with --parallel as sequentially, filtered or not" in {
     rowGroupCount(multiGroupFile) should be > 4
-    forAll(filters, limits, columns, Gen.chooseNum(2, 8)) { (filter, maxRows, cols, par) =>
-      val base       = ReadConfig(maxRows = maxRows, columns = cols, filter = filter)
-      val sequential = repo.readContent(ParquetFile(multiGroupFile), base).get
-      val parallel   =
-        repo.readContent(ParquetFile(multiGroupFile), base.copy(parallelism = par)).get
-      withClue(s"filter=$filter maxRows=$maxRows columns=$cols parallelism=$par: ") {
-        parallel.rows.size shouldBe sequential.rows.size
-        parallel.rows shouldBe sequential.rows
-        parallel.isPartial shouldBe sequential.isPartial
-        parallel.totalRows shouldBe sequential.totalRows
-      }
+    forAll(filters, limits, columns, Gen.chooseNum(2, 8), minSuccessful(200)) {
+      (filter, maxRows, cols, par) => assertSameAsSequential(filter, maxRows, cols, par)
     }
   }
+
+  it should "match the sequential read for a filter with no limit" in {
+    for filter <- List("grp = 2", "grp IS NULL", "id >= 990", "id > 1000") do
+      assertSameAsSequential(Some(filter), None, None, 4)
+  }
+
+  it should "match the sequential read for a filter on a column left out by --columns" in {
+    // What a filter on an unprojected column should return is issue #648;
+    // here the parallel path only has to agree with the sequential one.
+    for
+      filter  <- List("grp = 2", "id < 4", "grp IS NULL")
+      maxRows <- List(None, Some(0L), Some(5L))
+    do assertSameAsSequential(Some(filter), maxRows, Some(List("name")), 4)
+  }
+
+  private def assertSameAsSequential(
+      filter: Option[String],
+      maxRows: Option[Long],
+      cols: Option[List[String]],
+      par: Int
+  ): Unit =
+    val base       = ReadConfig(maxRows = maxRows, columns = cols, filter = filter)
+    val sequential = repo.readContent(ParquetFile(multiGroupFile), base).get
+    val parallel   =
+      repo.readContent(ParquetFile(multiGroupFile), base.copy(parallelism = par)).get
+    withClue(s"filter=$filter maxRows=$maxRows columns=$cols parallelism=$par: ") {
+      parallel.rows.size shouldBe sequential.rows.size
+      parallel.rows shouldBe sequential.rows
+      parallel.isPartial shouldBe sequential.isPartial
+      parallel.totalRows shouldBe sequential.totalRows
+    }
 
   it should "mark a parallel filtered read partial only when more matches exist past the limit" in {
     val matching = (1 to RowCount).map(row).filter(_("grp") == CellValue.I64(2L))
