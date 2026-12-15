@@ -274,6 +274,13 @@ Covers v0.10.0 through v0.10.195 (latest: 2026-11-18).
 - Base implementation of Parquet file operations
 - Command-line interface with subcommands
 
+[Unreleased]: https://github.com/yusukensanta/parqueteer/compare/v0.10.195...HEAD
+[0.10.0]: https://github.com/yusukensanta/parqueteer/compare/v0.9.7...v0.10.195
+[0.9.1]: https://github.com/yusukensanta/parqueteer/compare/v0.8.3...v0.9.7
+[0.8.0]: https://github.com/yusukensanta/parqueteer/compare/v0.7.1...v0.8.3
+[0.7.0]: https://github.com/yusukensanta/parqueteer/compare/v0.6.2...v0.7.1
+[0.6.0]: https://github.com/yusukensanta/parqueteer/compare/v0.5.8...v0.6.2
+[0.5.0]: https://github.com/yusukensanta/parqueteer/compare/v0.4.1...v0.5.8
 [0.4.1]: https://github.com/yusukensanta/parqueteer/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/yusukensanta/parqueteer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/yusukensanta/parqueteer/compare/v0.2.2...v0.3.0
