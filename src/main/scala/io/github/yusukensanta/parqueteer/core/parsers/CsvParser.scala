@@ -96,21 +96,27 @@ object CsvParser:
     var inQuote = false
     // RFC 4180 §2.5: after a closing quote, only delimiter/newline/EOF is valid.
     var postQuote = false
-    var i         = 0
-    val n         = content.length
+    // A row whose only field is a quoted empty string ("") is a real record
+    // with one empty value, not a blank line, even though both leave a single
+    // empty field behind.
+    var rowHadQuote = false
+    var i           = 0
+    val n           = content.length
 
     def finishRow(): Unit =
       val row = (fields :+ current.toString).toArray
       current.clear()
       fields.clear()
       // A completely blank line produces exactly one empty field; skip it.
-      if row.length > 1 || (row.length == 1 && row(0).nonEmpty) then records += row
+      if row.length > 1 || row(0).nonEmpty || rowHadQuote then records += row
+      rowHadQuote = false
 
     while i < n do
       content(i) match
         // RFC 4180: a quote is only meaningful at the start of a field
         case '"' if !inQuote && current.isEmpty =>
           inQuote = true
+          rowHadQuote = true
         case '"' if !inQuote =>
           postQuote = false
           current.append('"')
@@ -145,7 +151,7 @@ object CsvParser:
         "Unterminated quoted field in CSV input"
       )
     // Handle content not terminated by a newline
-    if current.nonEmpty || fields.nonEmpty then finishRow()
+    if current.nonEmpty || fields.nonEmpty || rowHadQuote then finishRow()
     records.toList
   end parseRfc4180
 end CsvParser
