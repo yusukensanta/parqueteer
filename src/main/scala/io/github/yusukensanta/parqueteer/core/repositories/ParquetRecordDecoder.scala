@@ -93,27 +93,24 @@ private[repositories] object ParquetRecordDecoder:
       .to(scala.collection.immutable.ListMap)
 
   /**
-   * Pre-compute which BINARY columns carry raw bytes (no string annotation).
+   * Pre-compute which columns carry raw bytes: BINARY without a text
+   * annotation, and FIXED_LEN_BYTE_ARRAY other than DECIMAL (UUID, FLOAT16,
+   * hashes), as decodePrimitiveAt reads them on the Group-API path.
    * Call once per file/schema and pass to convertRecordToMapWithSchema to
    * avoid rebuilding this Set for every row.
    */
   def rawBinaryFieldsFor(schema: MessageType): Set[String] =
     schema.getFields.asScala.collect {
-      case f
-          if f.isPrimitive &&
-            f.asPrimitiveType().getPrimitiveTypeName ==
-            PrimitiveTypeName.BINARY &&
-            !(Option(f.asPrimitiveType().getLogicalTypeAnnotation) match
-              case Some(
-                    _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation
-                  ) =>
-                true
-              case _ => false
-            ) =>
-        f.getName
+      case f if f.isPrimitive && isRawBytes(f.asPrimitiveType) => f.getName
     }.toSet
+
+  private def isRawBytes(pt: PrimitiveType): Boolean =
+    pt.getPrimitiveTypeName match
+      case PrimitiveTypeName.BINARY               => !isTextAnnotation(pt.getLogicalTypeAnnotation)
+      case PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY =>
+        !pt.getLogicalTypeAnnotation
+          .isInstanceOf[LogicalTypeAnnotation.DecimalLogicalTypeAnnotation]
+      case _ => false
 
   def int96FieldsFor(schema: MessageType): Set[String] =
     schema.getFields.asScala.collect {
@@ -212,15 +209,15 @@ private[repositories] object ParquetRecordDecoder:
       )
 
   /**
-   * Top-level STRUCT fields, which decode to CellValue.Struct. A schema with
-   * a LIST or other nested repeated field is read through decodeGroup (see
-   * ParquetSchemaBuilder.needsGroupDecoding); other groups (MAP) keep their
-   * previous lossy decoding.
+   * Top-level group fields. A STRUCT decodes to CellValue.Struct; any other
+   * group that reaches parquet4s (a MAP, a repeated group) decodes to Null
+   * with a warning, as decodeGroup does. A schema with a LIST or other nested
+   * repeated field is read through decodeGroup instead (see
+   * ParquetSchemaBuilder.needsGroupDecoding).
    */
   private def nestedFieldsFor(schema: MessageType): Map[String, GroupType] =
     schema.getFields.asScala.collect {
-      case f if !f.isPrimitive && ParquetSchemaBuilder.isPlainStruct(f.asGroupType) =>
-        f.getName -> f.asGroupType
+      case f if !f.isPrimitive => f.getName -> f.asGroupType
     }.toMap
 
   private def isListGroup(g: GroupType): Boolean = ParquetSchemaBuilder.isListGroup(g)
@@ -230,8 +227,7 @@ private[repositories] object ParquetRecordDecoder:
     (pt.getPrimitiveTypeName, value) match
       case (PrimitiveTypeName.INT96, BinaryValue(bin)) => decodeInt96Binary(bin.getBytes)
       // Same rule as rawBinaryFieldsFor for top-level columns.
-      case (PrimitiveTypeName.BINARY, BinaryValue(bin))
-          if !isTextAnnotation(pt.getLogicalTypeAnnotation) =>
+      case (_, BinaryValue(bin)) if isRawBytes(pt) =>
         CellValue.Bytes(scala.collection.immutable.ArraySeq.unsafeWrapArray(bin.getBytes))
       case _ =>
         val cell = decodeValue(value)
