@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.filters
 
-import com.github.mjakubowski84.parquet4s.Filter
+import com.github.mjakubowski84.parquet4s.{Filter, FilterPredicates}
 import org.apache.parquet.schema.{MessageType, PrimitiveType, Types}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type.Repetition
@@ -387,7 +387,7 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     val s      = new MessageType("test", List(groupField).asJava)
     val result = FilterParser.parseWithSchema("address IS NULL", s)
     result shouldBe a[Left[?, ?]]
-    result.swap.getOrElse(fail("expected Left")).message should include("nested column")
+    result.swap.getOrElse(fail("expected Left")).message should include("group column")
   }
 
   it should "fail at parse time for IS NULL on an invalid dotted path" in {
@@ -409,6 +409,94 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     val result = FilterParser.parseWithSchema("a.b.c IS NULL", s)
     result shouldBe a[Left[?, ?]]
     result.left.exists(_.message.contains("a.b.c")) shouldBe true
+  }
+
+  // ── IS NULL on a nested STRUCT leaf ────────────────────────────────────────
+
+  private val nestedSchema = new MessageType(
+    "test",
+    Types
+      .optionalGroup()
+      .addField(Types.primitive(PrimitiveTypeName.BINARY, Repetition.OPTIONAL).named("city"))
+      .addField(Types.primitive(PrimitiveTypeName.INT32, Repetition.OPTIONAL).named("zip"))
+      .addField(
+        Types
+          .optionalGroup()
+          .addField(Types.primitive(PrimitiveTypeName.DOUBLE, Repetition.OPTIONAL).named("lat"))
+          .named("geo")
+      )
+      .named("address")
+  )
+
+  private def nestedPredicate(expr: String): Either[String, String] =
+    FilterParser
+      .parseWithSchema(expr, nestedSchema)
+      .left
+      .map(_.message)
+      .map(FilterPredicates.of(_).toString)
+
+  "IS NULL on a nested STRUCT leaf" should "build a null predicate on the leaf path" in {
+    nestedPredicate("address.city IS NULL") shouldBe Right("eq(address.city, null)")
+    nestedPredicate("address.city IS NOT NULL") shouldBe Right("noteq(address.city, null)")
+  }
+
+  it should "type the predicate by the leaf's physical type" in {
+    val zip = FilterPredicates.of(
+      FilterParser.parseWithSchema("address.zip IS NULL", nestedSchema).toOption.get
+    )
+    zip shouldBe a[org.apache.parquet.filter2.predicate.Operators.Eq[?]]
+    zip.asInstanceOf[org.apache.parquet.filter2.predicate.Operators.Eq[?]].getColumn shouldBe a[
+      org.apache.parquet.filter2.predicate.Operators.IntColumn
+    ]
+    val lat =
+      FilterPredicates.of(
+        FilterParser.parseWithSchema("address.geo.lat IS NOT NULL", nestedSchema).toOption.get
+      )
+    lat.toString shouldBe "noteq(address.geo.lat, null)"
+    lat.asInstanceOf[org.apache.parquet.filter2.predicate.Operators.NotEq[?]].getColumn shouldBe a[
+      org.apache.parquet.filter2.predicate.Operators.DoubleColumn
+    ]
+  }
+
+  it should "combine with other predicates" in {
+    nestedPredicate("""address.city IS NULL AND address.zip = 100""") shouldBe Right(
+      "and(eq(address.city, null), eq(address.zip, 100))"
+    )
+  }
+
+  it should "still reject IS NULL on the struct itself, naming the column" in {
+    val msg = nestedPredicate("address.geo IS NULL").swap.toOption.get
+    msg should include("group column 'address.geo'")
+    msg should include("'address.geo.lat IS NULL'")
+    nestedPredicate("address IS NULL").swap.toOption.get should include("'address.city IS NULL'")
+  }
+
+  it should "sanitize the footer field name it suggests" in {
+    val hostile = new MessageType(
+      "test",
+      Types
+        .optionalGroup()
+        .addField(
+          Types.primitive(PrimitiveTypeName.INT32, Repetition.OPTIONAL).named("x\u001b[2Jy")
+        )
+        .named("g")
+    )
+    val msg = FilterParser.parseWithSchema("g IS NULL", hostile).swap.toOption.get.message
+    msg should include("'g.")
+    msg should not include "\u001b"
+  }
+
+  it should "not suggest a leaf that sits under a repeated field (LIST or MAP)" in {
+    val listSchema = org.apache.parquet.schema.MessageTypeParser.parseMessageType(
+      "message m { optional group tags (LIST) { repeated group list { optional binary element; } } }"
+    )
+    val msg = FilterParser.parseWithSchema("tags IS NULL", listSchema).swap.toOption.get.message
+    msg should include("group column 'tags' is not supported")
+    msg should not include "e.g."
+  }
+
+  it should "reject a nested path the schema does not have" in {
+    nestedPredicate("address.country IS NULL").swap.toOption.get should include("'address.country'")
   }
 
   // ── BETWEEN reverse-bounds validation ─────────────────────────────────────

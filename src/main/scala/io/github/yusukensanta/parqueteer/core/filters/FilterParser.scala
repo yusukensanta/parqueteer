@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.filters
 
 import com.github.mjakubowski84.parquet4s.{Col, ColumnPath, Filter, ValueCodecConfiguration}
-import io.github.yusukensanta.parqueteer.core.models.ParqueteerError
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, ParqueteerError}
 import org.apache.parquet.filter2.predicate.{FilterApi, FilterPredicate}
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
@@ -341,14 +341,21 @@ private class FilterParserImpl(schema: Option[MessageType]):
                 s"Filter parse error: column '$col' not found in schema for IS NULL predicate"
               )
             case Some(f) if !f.isPrimitive =>
-              Left(
-                s"Filter parse error: IS NULL on nested column '$col' is not supported"
-              )
+              // A group has no column chunk of its own, so no Parquet predicate can test it.
+              // Its leaves can be tested: a leaf under a null optional group reads as null.
+              // The leaf name comes from the file's footer, so it is sanitized for the terminal.
+              val hint = firstStructLeaf(f)
+                .map(CellValue.sanitizeInline)
+                .fold("")(leaf =>
+                  s"; test one of its leaf fields instead, e.g. '$col.$leaf IS NULL'"
+                )
+              Left(s"Filter parse error: IS NULL on group column '$col' is not supported$hint")
             case _ => Right(buildIsNullFilter(col, isNull))
         case None => Right(buildIsNullFilter(col, isNull))
     else
       val after = if hasNot then "IS NOT" else "IS"
       Left(s"Filter parse error: expected NULL after $after, got '$peek'")
+  end parseIsNull
 
   // ── Filter construction ───────────────────────────────────────────────────
 
@@ -699,6 +706,16 @@ private class FilterParserImpl(schema: Option[MessageType]):
         ok = current.isDefined
       idx += 1
     current
+
+  // The dotted path, relative to t, of the first primitive reached through its first
+  // fields, or None when that walk crosses a repeated field (a LIST or MAP), which
+  // Parquet filter predicates cannot test.
+  private def firstStructLeaf(t: org.apache.parquet.schema.Type): Option[String] =
+    t.asGroupType().getFields.asScala.headOption.flatMap { child =>
+      if child.isRepetition(org.apache.parquet.schema.Type.Repetition.REPEATED) then None
+      else if child.isPrimitive then Some(child.getName)
+      else firstStructLeaf(child).map(rest => s"${child.getName}.$rest")
+    }
 
   private def resolveColumnType(
       messageType: MessageType,
