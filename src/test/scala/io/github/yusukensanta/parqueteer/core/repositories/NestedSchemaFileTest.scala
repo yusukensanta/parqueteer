@@ -89,6 +89,8 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       |  optional group b (LIST) { repeated group array { optional int32 x; } }
       |  optional group c (LIST) { repeated group c_tuple { optional int32 x; } }
       |  optional group d (LIST) { repeated group list { optional int32 x; optional binary y (STRING); } }
+      |  optional group e (LIST) { repeated group b { repeated int32 c; } }
+      |  optional group f (LIST) { repeated group array (LIST) { repeated int32 array; } }
       |}""".stripMargin
   )
 
@@ -109,9 +111,23 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       val d = g.addGroup("d")
       d.addGroup("list").append("x", 4).append("y", "p")
       d.addGroup("list").append("x", 5)
+      // Spec rule 3: a repeated group whose one field is repeated is the element.
+      val e = g.addGroup("e")
+      e.addGroup("b").append("c", 1).append("c", 2)
+      e.addGroup("b").append("c", 3)
+      val f = g.addGroup("f")
+      f.addGroup("array").append("array", 1).append("array", 2)
+      f.addGroup("array").append("array", 3)
       writer.write(g)
     finally writer.close()
     f.getAbsolutePath
+
+  private lazy val listOfLists = CellValue.Arr(
+    Vector(
+      CellValue.Arr(Vector(CellValue.I32(1), CellValue.I32(2))),
+      CellValue.Arr(Vector(CellValue.I32(3)))
+    )
+  )
 
   private def struct(fields: (String, CellValue)*) =
     CellValue.Struct(scala.collection.immutable.VectorMap(fields*))
@@ -125,7 +141,9 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
         struct("x" -> CellValue.I32(4), "y" -> CellValue.Str("p")),
         struct("x" -> CellValue.I32(5), "y" -> CellValue.Null)
       )
-    )
+    ),
+    "e" -> listOfLists,
+    "f" -> listOfLists
   )
 
   "legacy LIST layouts" should "decode as lists, sequentially and in parallel" in {
@@ -137,6 +155,12 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
         .rows
         .head shouldBe legacyExpected
     }
+    // Also when projected to the rule-3 column alone.
+    repo
+      .readContent(ParquetFile(LocalPath(path)), ReadConfig(columns = Some(List("e"))))
+      .get
+      .rows
+      .head shouldBe Map("e" -> listOfLists)
   }
 
   it should "have write types, so convert copies them as standard lists" in {
@@ -148,13 +172,37 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       "a" -> "LIST<INT32>",
       "b" -> "LIST<STRUCT<x:INT32>>",
       "c" -> "LIST<STRUCT<x:INT32>>",
-      "d" -> "LIST<STRUCT<x:INT32,y:STRING>>"
+      "d" -> "LIST<STRUCT<x:INT32,y:STRING>>",
+      "e" -> "LIST<LIST<INT32>>",
+      "f" -> "LIST<LIST<INT32>>"
     )
     val out = Files.createTempFile("parqueteer_legacy_copy_", ".parquet").toFile
     out.delete()
     out.deleteOnExit()
     val service = new io.github.yusukensanta.parqueteer.core.services.ParquetService(repo)
     service.convertParquetFile(path, out.getAbsolutePath, ConversionConfig()) shouldBe Right(1L)
+    // Rewritten as standard 3-level lists (of lists).
+    repo
+      .readSchemaFields(ParquetFile(LocalPath(out.getAbsolutePath)))
+      .get
+      .map(_.dataType) shouldBe List(
+      "LIST<INT32>",
+      "LIST<STRUCT<x:INT32>>",
+      "LIST<STRUCT<x:INT32>>",
+      "LIST<STRUCT<x:INT32,y:STRING>>",
+      "LIST<LIST<INT32>>",
+      "LIST<LIST<INT32>>"
+    )
+    service
+      .getFileInfo(out.getAbsolutePath)
+      .toOption
+      .get
+      .schema
+      .get
+      .columns
+      .map(_.name) should contain(
+      "e.list.element.list.element"
+    )
     repo
       .readContent(ParquetFile(LocalPath(out.getAbsolutePath)), ReadConfig())
       .get

@@ -79,6 +79,8 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
         |  }
         |  optional group legacy (LIST) { repeated group array { optional int32 x; } }
         |  optional group twoLevel (LIST) { repeated int32 element; }
+        |  optional group nestedRepeated (LIST) { repeated group b { repeated int32 c; } }
+        |  optional group withRepeated { repeated int32 c; }
         |  repeated group r { optional int32 x; }
         |  optional group sm { optional group m (MAP) {
         |    repeated group key_value { required binary key (STRING); }
@@ -91,6 +93,8 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
     typeOf("l") shouldBe Some("LIST<INT32>")
     typeOf("legacy") shouldBe Some("LIST<STRUCT<x:INT32>>")
     typeOf("twoLevel") shouldBe Some("LIST<INT32>")
+    typeOf("nestedRepeated") shouldBe Some("LIST<LIST<INT32>>")
+    typeOf("withRepeated") shouldBe None
     List("m", "r", "sm").foreach(typeOf(_) shouldBe None)
   }
 

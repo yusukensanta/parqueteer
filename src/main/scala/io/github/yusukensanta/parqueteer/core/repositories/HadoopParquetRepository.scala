@@ -220,9 +220,16 @@ class HadoopParquetRepository(
     val filter = config.filter
       .map(parseFilter(_, fileSchema))
       .getOrElse(Filter.noopFilter)
-    config.columns match
-      case Some(cols) if cols.nonEmpty =>
-        val schema = ParquetSchemaBuilder.projectSchema(fileSchema, cols)
+    // A legacy list element that is a list of its own repeated field reads
+    // wrong through parquet4s unless annotated as a LIST in the requested
+    // schema (see withImplicitListsAnnotated); the bytes are the same.
+    val projected =
+      config.columns.filter(_.nonEmpty).map(ParquetSchemaBuilder.projectSchema(fileSchema, _))
+    val requested = ParquetSchemaBuilder
+      .withImplicitListsAnnotated(projected.getOrElse(fileSchema))
+      .orElse(projected)
+    requested match
+      case Some(schema) =>
         ParquetReader
           .projectedGeneric(schema)
           .options(ParquetReader.Options(hadoopConf = hadoopConfig))
