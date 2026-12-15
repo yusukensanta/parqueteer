@@ -7,10 +7,15 @@ class ReadCommandsTest extends CliTestSupport:
 
   // ── executeRead branch coverage ────────────────────────────────────────
 
-  "executeRead" should "warn and fallback parallelism when filter is set with parallel > 1" in {
+  "executeRead" should "keep --parallel with --filter and print no fallback warning" in {
+    var seen: Option[ReadConfig] = None
+    val repo                     = new FakeParquetRepository():
+      override def readContent(file: ParquetFile, config: ReadConfig) =
+        seen = Some(config)
+        super.readContent(file, config)
     val (code, stderr) = captureStderr {
       ReadCommands.executeRead(
-        newService(),
+        newService(repo),
         ReadCommand(
           "/tmp/test.parquet",
           maxRows = None,
@@ -24,27 +29,8 @@ class ReadCommandsTest extends CliTestSupport:
       )
     }
     code shouldBe 0
-    stderr should include("--filter disables parallel mode")
-  }
-
-  it should "suppress filter-parallel warning when quiet" in {
-    val (code, stderr) = captureStderr {
-      ReadCommands.executeRead(
-        newService(),
-        ReadCommand(
-          "/tmp/test.parquet",
-          maxRows = None,
-          columns = None,
-          filter = Some("id > 0"),
-          format = OutputFormat.Table,
-          parallelism = 4,
-          streaming = false
-        ),
-        quietOpts
-      )
-    }
-    code shouldBe 0
     stderr should not include "--filter disables parallel mode"
+    seen.map(_.parallelism) shouldBe Some(4)
   }
 
   it should "use streaming for NDJSON format" in {
