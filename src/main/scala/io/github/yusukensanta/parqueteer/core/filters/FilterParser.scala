@@ -1,11 +1,13 @@
 package io.github.yusukensanta.parqueteer.core.filters
 
-import com.github.mjakubowski84.parquet4s.{Col, Filter, ValueCodecConfiguration}
+import com.github.mjakubowski84.parquet4s.{Col, ColumnPath, Filter, ValueCodecConfiguration}
 import io.github.yusukensanta.parqueteer.core.models.ParqueteerError
 import org.apache.parquet.filter2.predicate.{FilterApi, FilterPredicate}
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import java.nio.charset.StandardCharsets
+import java.time.{DateTimeException, Instant, LocalDate, LocalDateTime, OffsetDateTime, ZoneOffset}
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -270,22 +272,29 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case Token.Dbl(d)      => advance(); Right(d)
       case other             => Left(s"Filter parse error: expected value, got '$other'")
 
-  private def parseNumericValue(): Either[String, NumericValue] =
+  private def parseBetweenBound(): Either[String, NumericValue | String] =
     peek match
       case Token.Lng(l) => advance(); Right(l)
       case Token.Dbl(d) => advance(); Right(d)
+      case Token.Str(s) => advance(); Right(s)
       case other        =>
-        Left(s"Filter parse error: expected numeric value, got '$other'")
+        Left(s"Filter parse error: expected numeric or string value, got '$other'")
 
   private def parseBetween(col: String): Either[String, Filter] =
     advance() // consume BETWEEN
     for
-      low <- parseNumericValue()
+      low <- parseBetweenBound()
       _   <-
         if peek == Token.Kw("AND") then Right(advance())
         else Left(s"Filter parse error: expected AND in BETWEEN, got '$peek'")
-      high <- parseNumericValue()
-      f    <- buildBetween(col, low, high)
+      high <- parseBetweenBound()
+      f    <- (low, high) match
+        case (l: String, h: String)             => buildOrderedBetween(col, l, h)
+        case (l: NumericValue, h: NumericValue) => buildBetween(col, l, h)
+        case _                                  =>
+          Left(
+            s"Filter parse error: BETWEEN bounds on column '$col' must both be numbers or both be strings"
+          )
     yield f
 
   private def parseIn(col: String): Either[String, Filter] =
@@ -359,8 +368,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case d: Double  => if eq then c === d else c !== d
       case b: Boolean => if eq then c === b else c !== b
 
-    // Ordered comparisons only make sense for numeric values; everything else
-    // produces a typed error message that names the operator and value type.
+    // Ordered comparisons take numbers, or strings, which compare by the column's type
+    // (see orderedLiteral); a boolean produces an error naming the operator and value type.
     def numericOnly(
         opName: String,
         onLong: Long => Filter,
@@ -370,6 +379,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         warnIfDecimalColumn(col, opName, l)
         Right(onLong(l))
       case d: Double => Right(onDouble(d))
+      case s: String => orderedLiteral(col, opName, s).map(orderedFilter(c, opName, _))
       case _         =>
         Left(
           s"Operator '$opName' requires a numeric value, got: ${v.getClass.getSimpleName} '$v'"
@@ -428,6 +438,162 @@ private class FilterParserImpl(schema: Option[MessageType]):
     end match
 
   end buildBetween
+
+  // ── Ordered comparisons with string literals ───────────────────────────────
+
+  // A string literal converted to the value an ordered comparison on this column compares.
+  private enum OrderedLiteral:
+    // Compared as Parquet orders BINARY values: unsigned bytes of the UTF-8 encoding.
+    case Text(s: String)
+    // DATE: days since the epoch.
+    case Day(epochDay: Int)
+    // INT64 TIMESTAMP in the column's unit, rounded down. exact is false when the literal
+    // has precision finer than the unit, so the true value lies strictly between floor and floor + 1.
+    case Time(floor: Long, exact: Boolean)
+
+  private val TemporalFormats =
+    "ISO-8601, e.g. 2026-01-31, 2026-01-31T12:00:00 or 2026-01-31T12:00:00Z"
+
+  // Decides from the schema how a string literal compares against col. Without a schema, or
+  // for a column the schema does not have, the literal compares as a string.
+  private def orderedLiteral(
+      col: String,
+      opName: String,
+      s: String
+  ): Either[String, OrderedLiteral] =
+    val field = schema.flatMap(resolveField(_, col)).filter(_.isPrimitive).map(_.asPrimitiveType())
+    field match
+      case None    => Right(OrderedLiteral.Text(s))
+      case Some(p) =>
+        Option(p.getLogicalTypeAnnotation) match
+          case Some(_: LogicalTypeAnnotation.DateLogicalTypeAnnotation) =>
+            parseDate(col, s)
+          case Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
+              if p.getPrimitiveTypeName == PrimitiveTypeName.INT64 =>
+            parseTimestamp(col, s, ts)
+          case Some(_: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation) =>
+            Left(
+              s"Filter parse error: operator '$opName' on DECIMAL column '$col' does not support a string value \"$s\"; use a number"
+            )
+          case _ =>
+            p.getPrimitiveTypeName match
+              case PrimitiveTypeName.BINARY | PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY =>
+                Right(OrderedLiteral.Text(s))
+              case PrimitiveTypeName.INT96 =>
+                Left(
+                  s"Filter parse error: operator '$opName' is not supported on INT96 timestamp column '$col': its encoding does not sort by time"
+                )
+              case other =>
+                Left(
+                  s"Filter parse error: operator '$opName' on column '$col' ($other) requires a numeric value, got String \"$s\""
+                )
+    end match
+  end orderedLiteral
+
+  private def parseDate(col: String, s: String): Either[String, OrderedLiteral] =
+    Try(LocalDate.parse(s).toEpochDay).toOption.filter(_.isValidInt) match
+      case Some(day) => Right(OrderedLiteral.Day(day.toInt))
+      case None      =>
+        Left(
+          s"Filter parse error: cannot read \"$s\" as a date for DATE column '$col'; expected ISO-8601 yyyy-MM-dd, e.g. 2026-01-31"
+        )
+
+  // An offset makes the literal an instant; without one it is a wall-clock time, and a bare
+  // date is midnight. A UTC-adjusted column reads a wall-clock literal as UTC; a local
+  // (not UTC-adjusted) column stores wall-clock time, so an offset there is ambiguous.
+  private def parseTimestamp(
+      col: String,
+      s: String,
+      ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation
+  ): Either[String, OrderedLiteral] =
+    val parsed: Option[Either[Instant, LocalDateTime]] =
+      Try(Left(OffsetDateTime.parse(s).toInstant))
+        .orElse(Try(Right(LocalDateTime.parse(s))))
+        .orElse(Try(Right(LocalDate.parse(s).atStartOfDay)))
+        .toOption
+    val instant: Either[String, Instant] = parsed match
+      case None =>
+        Left(
+          s"Filter parse error: cannot read \"$s\" as a timestamp for TIMESTAMP column '$col'; expected $TemporalFormats"
+        )
+      case Some(Left(_)) if !ts.isAdjustedToUTC =>
+        Left(
+          s"Filter parse error: TIMESTAMP column '$col' stores local time without a time zone; write \"$s\" without an offset"
+        )
+      case Some(Left(i))    => Right(i)
+      case Some(Right(ldt)) => Right(ldt.toInstant(ZoneOffset.UTC))
+    instant.flatMap { i =>
+      val (perSecond, nanosPerUnit) = ts.getUnit match
+        case LogicalTypeAnnotation.TimeUnit.MILLIS => (1000L, 1000000L)
+        case LogicalTypeAnnotation.TimeUnit.MICROS => (1000000L, 1000L)
+        case LogicalTypeAnnotation.TimeUnit.NANOS  => (1000000000L, 1L)
+      try
+        val floor =
+          Math.addExact(Math.multiplyExact(i.getEpochSecond, perSecond), i.getNano / nanosPerUnit)
+        Right(OrderedLiteral.Time(floor, i.getNano % nanosPerUnit == 0))
+      catch
+        case _: ArithmeticException | _: DateTimeException =>
+          Left(
+            s"Filter parse error: \"$s\" is out of range for TIMESTAMP(${ts.getUnit}) column '$col'"
+          )
+    }
+  end parseTimestamp
+
+  private def orderedFilter(c: ColumnPath, opName: String, lit: OrderedLiteral): Filter =
+    lit match
+      case OrderedLiteral.Text(s) =>
+        opName match
+          case ">"  => c > s
+          case ">=" => c >= s
+          case "<"  => c < s
+          case _    => c <= s
+      case OrderedLiteral.Day(d) =>
+        opName match
+          case ">"  => c > d
+          case ">=" => c >= d
+          case "<"  => c < d
+          case _    => c <= d
+      case OrderedLiteral.Time(v, exact) =>
+        // With a literal L strictly between v and v + 1: x >= L and x > L both mean x > v,
+        // x <= L and x < L both mean x <= v.
+        val effective =
+          if exact then opName else if opName.startsWith(">") then ">" else "<="
+        effective match
+          case ">"  => c > v
+          case ">=" => c >= v
+          case "<"  => c < v
+          case _    => c <= v
+
+  private def compareLiterals(a: OrderedLiteral, b: OrderedLiteral): Int =
+    (a, b) match
+      case (OrderedLiteral.Text(x), OrderedLiteral.Text(y)) =>
+        java.util.Arrays.compareUnsigned(
+          x.getBytes(StandardCharsets.UTF_8),
+          y.getBytes(StandardCharsets.UTF_8)
+        )
+      case (OrderedLiteral.Day(x), OrderedLiteral.Day(y))           => x.compare(y)
+      case (OrderedLiteral.Time(x, ex), OrderedLiteral.Time(y, ey)) =>
+        val byFloor = x.compare(y)
+        if byFloor != 0 then byFloor else (if ex then 0 else 1).compare(if ey then 0 else 1)
+      case _ => 0 // both bounds of one column always convert to the same case
+
+  private def buildOrderedBetween(
+      col: String,
+      low: String,
+      high: String
+  ): Either[String, Filter] =
+    for
+      l <- orderedLiteral(col, "BETWEEN", low)
+      h <- orderedLiteral(col, "BETWEEN", high)
+      f <-
+        if compareLiterals(l, h) > 0 then
+          Left(
+            s"Filter parse error: BETWEEN range is empty (\"$low\" > \"$high\"). Write 'col BETWEEN \"$high\" AND \"$low\"' for that range."
+          )
+        else
+          val c = Col(col)
+          Right(orderedFilter(c, ">=", l) && orderedFilter(c, "<=", h))
+    yield f
 
   private def buildIn(
       col: String,

@@ -921,6 +921,37 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     ex.getMessage should include("requires a numeric value")
   }
 
+  it should "filter DATE, TIMESTAMP and string columns by range" taggedAs IntegrationTest in {
+    val loc  = LocalPath(tempFile().getAbsolutePath)
+    val rows = (1 to 5).toList.map { i =>
+      Map(
+        "id"   -> CellValue.I64(i.toLong),
+        "day"  -> CellValue.Date(java.time.LocalDate.parse(s"2026-01-0$i")),
+        "at"   -> CellValue.Ts(java.time.Instant.parse(s"2026-01-0${i}T12:00:00Z")),
+        "name" -> CellValue.Str(s"n$i")
+      )
+    }
+    repo.writeContent(loc, rows, None).get
+
+    def ids(filter: String): List[Long] =
+      repo
+        .readContent(ParquetFile(loc), ReadConfig(filter = Some(filter)))
+        .get
+        .rows
+        .map(_("id"))
+        .collect { case CellValue.I64(l) => l }
+
+    ids("""day >= "2026-01-04"""") shouldBe List(4L, 5L)
+    ids("""day BETWEEN "2026-01-02" AND "2026-01-03"""") shouldBe List(2L, 3L)
+    ids("""at < "2026-01-02T12:00:00Z"""") shouldBe List(1L)
+    ids("""at BETWEEN "2026-01-02" AND "2026-01-04T12:00:00Z"""") shouldBe List(2L, 3L, 4L)
+    ids("""name > "n3"""") shouldBe List(4L, 5L)
+
+    val bad = repo.readContent(ParquetFile(loc), ReadConfig(filter = Some("""day >= "Jan 1"""")))
+    bad.failed.get shouldBe a[ParqueteerError.FilterParseException]
+    bad.failed.get.getMessage should include("yyyy-MM-dd")
+  }
+
   // ── Cloud auth error mapping (#H3) ─────────────────────────────────────
 
   "HadoopParquetRepository" should "wrap S3 auth failure as CloudAuthException" in {
