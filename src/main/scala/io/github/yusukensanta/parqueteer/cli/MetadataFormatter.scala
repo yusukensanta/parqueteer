@@ -367,9 +367,14 @@ private[cli] object MetadataFormatter:
 
     val pageSections = report.rowGroups.flatMap(pageDetailSections)
 
-    (List(fileSection, keyValueSection, schemaSection, columnSection) ++ rowGroupSections ++
-      extendedSections ++ pageSections :+ legend)
-      .map(_.mkString("\n"))
-      .mkString("\n\n")
+    // The report is plain text (no color codes of our own), and most of it —
+    // key-value metadata, created-by, column paths, min/max statistics — is
+    // read from the file footer, so strip terminal control codes in one place.
+    CellValue.sanitizeTerminal(
+      (List(fileSection, keyValueSection, schemaSection, columnSection) ++ rowGroupSections ++
+        extendedSections ++ pageSections :+ legend)
+        .map(_.mkString("\n"))
+        .mkString("\n\n")
+    )
   end formatTable
 end MetadataFormatter

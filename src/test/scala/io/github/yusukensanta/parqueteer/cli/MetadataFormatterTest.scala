@@ -347,4 +347,16 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
       .focus shouldBe
       Some(io.circe.Json.Null)
   }
+
+  "formatTable" should "strip terminal control codes read from the footer" in {
+    val evil = report.copy(
+      file = report.file.copy(createdBy = Some("w\u001b]0;title\u0007")),
+      keyValueMetadata = List("k\u001b[2J" -> "v\u001b[31mred\u009b")
+    )
+    val out = MetadataFormatter.formatTable(evil)
+    out should not include "\u001b"
+    out should not include "\u0007"
+    out should not include "\u009b"
+    out should include("k[2J = v[31mred")
+  }
 end MetadataFormatterTest

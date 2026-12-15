@@ -188,4 +188,29 @@ class PrettyFormatterTest extends AnyFlatSpec with Matchers:
     val blueCode = "[34m"
     result should include(blueCode)
   }
+
+  "PrettyFormatter terminal safety" should "strip control codes from column names but keep its own colors" in {
+    val content = FileContent(
+      List(Map("a\u001b]0;pwned\u0007b" -> CellValue.I64(1L))),
+      totalRows = 1L,
+      isPartial = false
+    )
+    val out = new PrettyFormatter(useColors = true).formatContent(content, None)
+    out should not include "\u001b]0;pwned"
+    out should not include "\u0007"
+    out should include("a]0;pwnedb")
+    out should include("\u001b[") // its own SGR color codes are still there
+  }
+
+  it should "strip control codes from schema names and created-by in color mode" in {
+    val f      = new PrettyFormatter(useColors = true)
+    val schema = ParquetSchema(
+      columns = List(ColumnInfo("x\u001b[2Jy", "INT64", isOptional = false, 0, 0, "SNAPPY")),
+      rowGroupCount = 1L,
+      totalRowCount = 1L
+    )
+    f.formatSchema(schema) should not include "\u001b[2J"
+    val meta = FileMetadata(1L, None, None, None, "1", Some("w\u001b[2Jz"))
+    f.formatMetadata(meta) should not include "\u001b[2J"
+  }
 end PrettyFormatterTest

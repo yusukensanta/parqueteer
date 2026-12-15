@@ -123,9 +123,12 @@ class PrettyFormatter(
 
       sb.toString
 
+  // Column names, version and created-by come from the file footer: strip
+  // terminal control codes before wrapping them in our own color codes.
   private def colorize(text: String, color: String): String =
-    if useColors then s"$color$text$Reset"
-    else text
+    val safe = CellValue.sanitizeTerminal(text)
+    if useColors then s"$color$safe$Reset"
+    else safe
 
   private def colorizeType(dataType: String): String =
     dataType.toUpperCase match
@@ -151,7 +154,7 @@ class PrettyFormatter(
       widths: List[Int]
   ): String =
     val paddedValues = columns.zip(widths).map { case (col, width) =>
-      val truncated = tableFormatter.truncate(col, width)
+      val truncated = tableFormatter.truncate(CellValue.sanitizeTerminal(col), width)
       colorize(truncated, Bold + Cyan) + " " * (width - tableFormatter
         .displayWidth(truncated))
     }

@@ -37,7 +37,7 @@ class TableFormatter extends OutputFormatter:
         values.iterator.map(v => if v == null then "null" else formatValue(v)).toList
       }
       val columnWidths =
-        val ws = columns.map(c => displayWidth(c)).toArray
+        val ws = columns.map(c => displayWidth(CellValue.sanitizeTerminal(c))).toArray
         fmtRows.foreach(vs =>
           vs.zipWithIndex.foreach { case (s, i) =>
             val w = displayWidth(s)
@@ -179,10 +179,10 @@ class TableFormatter extends OutputFormatter:
       sb.append(s"Modified: $modified\n")
     }
 
-    sb.append(s"Parquet Version: ${metadata.version}\n")
+    sb.append(s"Parquet Version: ${CellValue.sanitizeTerminal(metadata.version)}\n")
 
     metadata.createdBy.foreach { creator =>
-      sb.append(s"Created By:      $creator\n")
+      sb.append(s"Created By:      ${CellValue.sanitizeTerminal(creator)}\n")
     }
 
     metadata.compressionType.foreach { codec =>
@@ -205,7 +205,7 @@ class TableFormatter extends OutputFormatter:
       columns: List[String],
       rows: List[Map[String, CellValue]]
   ): List[Int] =
-    val widths      = columns.map(c => displayWidth(c)).toArray
+    val widths      = columns.map(c => displayWidth(CellValue.sanitizeTerminal(c))).toArray
     val columnIndex = columns.iterator.zipWithIndex.toMap
     rows.foreach { row =>
       row.foreach { case (k, v) =>
@@ -231,12 +231,15 @@ class TableFormatter extends OutputFormatter:
     val segments = widths.map("─" * (_))
     "├" + segments.mkString("┼") + "┤"
 
+  // Every table cell — data, column names, schema and metadata fields read
+  // from the file footer — is drawn through here, so stripping terminal
+  // control codes here keeps attacker-controlled names out of the terminal.
   private[formatters] def drawRow(
       values: List[String],
       widths: List[Int]
   ): String =
     val paddedValues = values.zip(widths).map { case (value, width) =>
-      val truncated = truncate(value, width)
+      val truncated = truncate(CellValue.sanitizeTerminal(value), width)
       padRight(truncated, width)
     }
     "│" + paddedValues.mkString("│") + "│"
