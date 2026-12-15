@@ -69,7 +69,7 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
       ex.getMessage should include("is not supported for writing")
     }
 
-  "writableTypeOf" should "render STRUCT and LIST groups and refuse other layouts" in {
+  "writableTypeOf" should "render STRUCT and LIST groups (legacy lists too) and refuse other layouts" in {
     val schema = MessageTypeParser.parseMessageType(
       """message m {
         |  optional group s { optional int64 a; required binary b (STRING); }
@@ -89,7 +89,9 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
       ParquetSchemaBuilder.writableTypeOf(field(schema, name)).map(_.render)
     typeOf("s") shouldBe Some("STRUCT<a:INT64,b:STRING>")
     typeOf("l") shouldBe Some("LIST<INT32>")
-    List("m", "legacy", "twoLevel", "r", "sm").foreach(typeOf(_) shouldBe None)
+    typeOf("legacy") shouldBe Some("LIST<STRUCT<x:INT32>>")
+    typeOf("twoLevel") shouldBe Some("LIST<INT32>")
+    List("m", "r", "sm").foreach(typeOf(_) shouldBe None)
   }
 
   "inferSchemaFromRows" should "infer nested types and render them as write types" in {

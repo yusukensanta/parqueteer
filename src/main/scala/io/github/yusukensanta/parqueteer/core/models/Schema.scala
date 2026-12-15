@@ -164,8 +164,9 @@ final private class TypeExprParser(text: String):
 
   private def parseField(): (String, TypeExpr) =
     skipSpaces()
-    val name =
-      if !atEnd && text.charAt(pos) == '`' then
+    val quoted = !atEnd && text.charAt(pos) == '`'
+    val name   =
+      if quoted then
         val sb = new StringBuilder
         pos += 1
         var closed = false
@@ -184,7 +185,7 @@ final private class TypeExprParser(text: String):
         val start = pos
         while !atEnd && !":,<>".contains(text.charAt(pos)) do pos += 1
         text.substring(start, pos).trim
-    if name.isEmpty then fail("expected a field name")
+    if name.isEmpty && !quoted then fail("expected a field name")
     expect(':')
     name -> parseType()
 

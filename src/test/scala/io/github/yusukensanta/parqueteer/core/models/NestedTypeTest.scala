@@ -86,7 +86,32 @@ class NestedTypeTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyCh
     }
 
   private val genName: Gen[String] =
-    Gen.frequency(4 -> Gen.identifier, 1 -> Gen.asciiPrintableStr.suchThat(_.nonEmpty))
+    Gen.frequency(
+      3 -> Gen.identifier,
+      2 -> Gen.asciiPrintableStr,
+      1 -> Gen
+        .listOf(Gen.oneOf("`", ",", "<", ">", ":", " ", "", "a", "é", "日本", "😀"))
+        .map(_.mkString),
+      1 -> Gen.const("")
+    )
+
+  "TypeExpr.quoteName" should "round-trip any field name, including an empty one" in
+    forAll(genName, genName) { (a, b) =>
+      val t = TypeExpr.Struct(
+        List(
+          a        -> TypeExpr.Primitive("INT64"),
+          s"${b}x" -> TypeExpr.ListOf(TypeExpr.Primitive("STRING"))
+        )
+      )
+      NestedType.parse(t.render) shouldBe Right(t)
+    }
+
+  "NestedType.parse" should "accept an empty quoted field name but not an empty unquoted one" in {
+    NestedType.parse("STRUCT<``:INT64>") shouldBe Right(
+      TypeExpr.Struct(List("" -> TypeExpr.Primitive("INT64")))
+    )
+    NestedType.parse("STRUCT<:INT64>").isLeft shouldBe true
+  }
 
   private def genType(depth: Int): Gen[TypeExpr] =
     val leaf = Gen.oneOf("INT64", "STRING", "DECIMAL(10,2)", "BOOLEAN").map(TypeExpr.Primitive(_))

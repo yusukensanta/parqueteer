@@ -104,6 +104,35 @@ private[repositories] object ParquetSchemaBuilder:
         then None
         else Some(group.getType(0))
 
+  /**
+   * The element type of a LIST group under the Parquet spec's
+   * backward-compatibility rules, or None if the group isn't a list layout:
+   *   - a repeated primitive is itself the element (2-level list);
+   *   - a repeated group with more than one field, or with one field and
+   *     named `array` or `<name>_tuple`, is itself the element (a struct);
+   *   - otherwise the repeated group's one field is the element (3-level).
+   * The element is the repeated field itself exactly when
+   * `element eq list.getType(0)`.
+   */
+  private[repositories] def listElement(list: GroupType): Option[Type] =
+    if list.getFieldCount != 1 then None
+    else
+      val repeated = list.getType(0)
+      if !repeated.isRepetition(Type.Repetition.REPEATED) then None
+      else if repeated.isPrimitive then Some(repeated)
+      else
+        val group = repeated.asGroupType
+        if group.getFieldCount > 1 || group.getName == "array" ||
+          group.getName == s"${list.getName}_tuple"
+        then Some(repeated)
+        else if group.getFieldCount == 1 then Some(group.getType(0))
+        else None
+
+  /** True for a LIST-annotated group with a layout [[listElement]] understands. */
+  private[repositories] def isListGroup(group: GroupType): Boolean =
+    group.getLogicalTypeAnnotation.isInstanceOf[LogicalTypeAnnotation.ListLogicalTypeAnnotation] &&
+      listElement(group).isDefined
+
   /** True for a group parqueteer reads as a STRUCT: no annotation, not repeated. */
   private[repositories] def isPlainStruct(group: GroupType): Boolean =
     group.getLogicalTypeAnnotation == null && !group.isRepetition(Type.Repetition.REPEATED) &&
@@ -117,8 +146,12 @@ private[repositories] object ParquetSchemaBuilder:
    * typeFromExpr).
    */
   private[repositories] def writableTypeOf(t: Type): Option[TypeExpr] =
-    if t.isRepetition(Type.Repetition.REPEATED) then None
-    else if t.isPrimitive then
+    if t.isRepetition(Type.Repetition.REPEATED) then None else writableShapeOf(t)
+
+  // As writableTypeOf, without the repetition check: a legacy list's element
+  // is its repeated field itself, written back as a standard list element.
+  private def writableShapeOf(t: Type): Option[TypeExpr] =
+    if t.isPrimitive then
       val p = t.asPrimitiveType
       Some(
         TypeExpr.Primitive(
@@ -129,8 +162,10 @@ private[repositories] object ParquetSchemaBuilder:
       val group = t.asGroupType
       group.getLogicalTypeAnnotation match
         case _: LogicalTypeAnnotation.ListLogicalTypeAnnotation =>
-          standardListElement(group).flatMap(writableTypeOf).map(TypeExpr.ListOf(_))
-        case _ if isPlainStruct(group) =>
+          listElement(group)
+            .flatMap(e => if e eq group.getType(0) then writableShapeOf(e) else writableTypeOf(e))
+            .map(TypeExpr.ListOf(_))
+        case null if group.getFieldCount > 0 =>
           val fields =
             group.getFields.asScala.toList.map(f => writableTypeOf(f).map(f.getName -> _))
           Option.when(fields.forall(_.isDefined))(TypeExpr.Struct(fields.flatten))

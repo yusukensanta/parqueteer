@@ -221,11 +221,15 @@ private[repositories] object ParquetRecordDecoder:
       case f if !f.isPrimitive && isDecodableGroup(f.asGroupType) => f.getName -> f.asGroupType
     }.toMap
 
-  private def isListGroup(g: GroupType): Boolean =
-    g.getLogicalTypeAnnotation.isInstanceOf[LogicalTypeAnnotation.ListLogicalTypeAnnotation]
+  private def isListGroup(g: GroupType): Boolean = ParquetSchemaBuilder.isListGroup(g)
 
   private def isDecodableGroup(g: GroupType): Boolean =
-    if isListGroup(g) then ParquetSchemaBuilder.standardListElement(g).isDefined
+    isListGroup(g) || ParquetSchemaBuilder.isPlainStruct(g)
+
+  // A struct group to decode: a plain struct, or a legacy list's repeated
+  // group that is itself the element (repeated, but one value per element).
+  private def isStructGroup(g: GroupType, asElement: Boolean): Boolean =
+    if asElement then g.getLogicalTypeAnnotation == null && g.getFieldCount > 0
     else ParquetSchemaBuilder.isPlainStruct(g)
 
   /** Decodes a primitive parquet4s value with its column's logical type. */
@@ -254,16 +258,21 @@ private[repositories] object ParquetRecordDecoder:
    * logical type like top-level columns. A group of another kind nested
    * inside (e.g. a MAP) decodes to Null with a one-time warning.
    */
-  private[repositories] def decodeNested(value: Value, fieldType: Type): CellValue =
+  private[repositories] def decodeNested(
+      value: Value,
+      fieldType: Type,
+      asElement: Boolean = false
+  ): CellValue =
     value match
       case NullValue                  => CellValue.Null
       case _ if fieldType.isPrimitive => decodePrimitive(value, fieldType.asPrimitiveType)
       case _                          =>
         val group = fieldType.asGroupType
-        (value, ParquetSchemaBuilder.standardListElement(group)) match
+        (value, ParquetSchemaBuilder.listElement(group)) match
           case (list: ListParquetRecord, Some(elementType)) if isListGroup(group) =>
-            CellValue.Arr(list.iterator.map(decodeNested(_, elementType)).toVector)
-          case (record: RowParquetRecord, _) if ParquetSchemaBuilder.isPlainStruct(group) =>
+            val legacy = elementType eq group.getType(0)
+            CellValue.Arr(list.iterator.map(decodeNested(_, elementType, legacy)).toVector)
+          case (record: RowParquetRecord, _) if isStructGroup(group, asElement) =>
             val byName = record.iterator.toMap
             CellValue.Struct(
               scala.collection.immutable.VectorMap.from(
@@ -365,28 +374,39 @@ private[repositories] object ParquetRecordDecoder:
     else
       val groupType = fieldType.asGroupType
       val inner     = group.getGroup(i, r)
-      ParquetSchemaBuilder.standardListElement(groupType) match
+      ParquetSchemaBuilder.listElement(groupType) match
         case Some(elementType) if isListGroup(groupType) =>
-          CellValue.Arr(Vector.tabulate(inner.getFieldRepetitionCount(0)) { j =>
-            val wrapper = inner.getGroup(0, j)
-            if wrapper.getFieldRepetitionCount(0) == 0 then CellValue.Null
-            else decodeGroupField(wrapper, 0, 0, elementType)
-          })
-        case _ if ParquetSchemaBuilder.isPlainStruct(groupType) =>
-          CellValue.Struct(
-            scala.collection.immutable.VectorMap.from(
-              groupType.getFields.asScala.zipWithIndex.map { (f, k) =>
-                f.getName -> (
-                  if inner.getFieldRepetitionCount(k) == 0 then CellValue.Null
-                  else decodeGroupField(inner, k, 0, f)
-                )
-              }
-            )
-          )
-        case _ =>
+          val count = inner.getFieldRepetitionCount(0)
+          if elementType eq groupType.getType(0) then
+            // Legacy list: each value of the repeated field is one element.
+            CellValue.Arr(Vector.tabulate(count) { j =>
+              if elementType.isPrimitive then
+                decodePrimitiveAt(inner, 0, j, elementType.asPrimitiveType)
+              else decodeStruct(inner.getGroup(0, j), elementType.asGroupType)
+            })
+          else
+            CellValue.Arr(Vector.tabulate(count) { j =>
+              val wrapper = inner.getGroup(0, j)
+              if wrapper.getFieldRepetitionCount(0) == 0 then CellValue.Null
+              else decodeGroupField(wrapper, 0, 0, elementType)
+            })
+        case _ if ParquetSchemaBuilder.isPlainStruct(groupType) => decodeStruct(inner, groupType)
+        case _                                                  =>
           warnUndecodable(groupType.getName)
           CellValue.Null
       end match
+
+  private def decodeStruct(inner: Group, groupType: GroupType): CellValue =
+    CellValue.Struct(
+      scala.collection.immutable.VectorMap.from(
+        groupType.getFields.asScala.zipWithIndex.map { (f, k) =>
+          f.getName -> (
+            if inner.getFieldRepetitionCount(k) == 0 then CellValue.Null
+            else decodeGroupField(inner, k, 0, f)
+          )
+        }
+      )
+    )
 
   private def decodePrimitiveAt(group: Group, i: Int, r: Int, fieldType: PrimitiveType): CellValue =
     val logicalType = Option(fieldType.getLogicalTypeAnnotation)

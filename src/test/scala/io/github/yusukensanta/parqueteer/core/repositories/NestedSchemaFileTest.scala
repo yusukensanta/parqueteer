@@ -80,4 +80,86 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     val rows = repo.readContent(ParquetFile(LocalPath(f.getAbsolutePath)), ReadConfig()).get.rows
     rows.head("tags") shouldBe CellValue.Arr(Vector(CellValue.Str("t")))
   }
+
+  // Legacy LIST layouts the Parquet spec's backward-compatibility rules read
+  // as lists: the repeated field itself is the element.
+  private val legacy = MessageTypeParser.parseMessageType(
+    """message m {
+      |  optional group a (LIST) { repeated int32 array; }
+      |  optional group b (LIST) { repeated group array { optional int32 x; } }
+      |  optional group c (LIST) { repeated group c_tuple { optional int32 x; } }
+      |  optional group d (LIST) { repeated group list { optional int32 x; optional binary y (STRING); } }
+      |}""".stripMargin
+  )
+
+  private def writeLegacy(): String =
+    val f = Files.createTempFile("parqueteer_legacy_list_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val writer =
+      ExampleParquetWriter.builder(new HadoopPath(f.getAbsolutePath)).withType(legacy).build()
+    try
+      val g = new SimpleGroupFactory(legacy).newGroup()
+      val a = g.addGroup("a")
+      a.append("array", 1).append("array", 2)
+      val b = g.addGroup("b")
+      b.addGroup("array").append("x", 1)
+      b.addGroup("array").append("x", 2)
+      g.addGroup("c").addGroup("c_tuple").append("x", 3)
+      val d = g.addGroup("d")
+      d.addGroup("list").append("x", 4).append("y", "p")
+      d.addGroup("list").append("x", 5)
+      writer.write(g)
+    finally writer.close()
+    f.getAbsolutePath
+
+  private def struct(fields: (String, CellValue)*) =
+    CellValue.Struct(scala.collection.immutable.VectorMap(fields*))
+
+  private val legacyExpected = Map(
+    "a" -> CellValue.Arr(Vector(CellValue.I32(1), CellValue.I32(2))),
+    "b" -> CellValue.Arr(Vector(struct("x" -> CellValue.I32(1)), struct("x" -> CellValue.I32(2)))),
+    "c" -> CellValue.Arr(Vector(struct("x" -> CellValue.I32(3)))),
+    "d" -> CellValue.Arr(
+      Vector(
+        struct("x" -> CellValue.I32(4), "y" -> CellValue.Str("p")),
+        struct("x" -> CellValue.I32(5), "y" -> CellValue.Null)
+      )
+    )
+  )
+
+  "legacy LIST layouts" should "decode as lists, sequentially and in parallel" in {
+    val path = writeLegacy()
+    List(1, 4).foreach { parallelism =>
+      repo
+        .readContent(ParquetFile(LocalPath(path)), ReadConfig(parallelism = parallelism))
+        .get
+        .rows
+        .head shouldBe legacyExpected
+    }
+  }
+
+  it should "have write types, so convert copies them as standard lists" in {
+    val path = writeLegacy()
+    repo
+      .readSchemaFields(ParquetFile(LocalPath(path)))
+      .get
+      .map(f => f.name -> f.dataType) shouldBe List(
+      "a" -> "LIST<INT32>",
+      "b" -> "LIST<STRUCT<x:INT32>>",
+      "c" -> "LIST<STRUCT<x:INT32>>",
+      "d" -> "LIST<STRUCT<x:INT32,y:STRING>>"
+    )
+    val out = Files.createTempFile("parqueteer_legacy_copy_", ".parquet").toFile
+    out.delete()
+    out.deleteOnExit()
+    val service = new io.github.yusukensanta.parqueteer.core.services.ParquetService(repo)
+    service.convertParquetFile(path, out.getAbsolutePath, ConversionConfig()) shouldBe Right(1L)
+    repo
+      .readContent(ParquetFile(LocalPath(out.getAbsolutePath)), ReadConfig())
+      .get
+      .rows
+      .head shouldBe
+      legacyExpected
+  }
 end NestedSchemaFileTest

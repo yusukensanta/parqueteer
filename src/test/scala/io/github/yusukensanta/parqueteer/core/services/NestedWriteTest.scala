@@ -177,6 +177,16 @@ class NestedWriteTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyC
     rowsOf(o).head("v") shouldBe CellValue.Str("{}")
   }
 
+  it should "write an object with an empty key through the streaming and buffered paths" in {
+    val dir = tempDir()
+    val o   = writeNdjson(dir, "{\"a\":{\"\":1,\"b\":[{\"\":\"x\"}]}}\n")
+    fieldsOf(o) shouldBe List("a" -> "STRUCT<``:INT64,b:LIST<STRUCT<``:STRING>>>")
+    jsonOf(o) shouldBe List(parse("""{"a":{"":1,"b":[{"":"x"}]}}"""))
+    val copy = out(dir, "copy.parquet")
+    service.convertParquetFile(o, copy, ConversionConfig()) shouldBe Right(1L)
+    jsonOf(copy) shouldBe jsonOf(o)
+  }
+
   it should "reject JSON nested deeper than the limit, leaving no output" in {
     val dir  = tempDir()
     val deep =
