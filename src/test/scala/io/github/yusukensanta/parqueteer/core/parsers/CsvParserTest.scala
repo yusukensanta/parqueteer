@@ -84,6 +84,33 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
     records should have size 3 // header + 2 data rows, blank line skipped
   }
 
+  it should "keep a single-column row whose only field is a quoted empty string" in {
+    val records = CsvParser.parseRfc4180("name\n\"\"\nx\n")
+    records.map(_.toList) shouldBe List(List("name"), List(""), List("x"))
+  }
+
+  it should "keep a quoted empty single-column row at end of input without a newline" in {
+    CsvParser.parseRfc4180("name\n\"\"").map(_.toList) shouldBe List(List("name"), List(""))
+  }
+
+  it should "still drop blank lines in a single-column file" in {
+    CsvParser.parseRfc4180("name\n\nx\n\n").map(_.toList) shouldBe List(List("name"), List("x"))
+  }
+
+  it should "count a quoted empty single-column row as a row with a null value" in {
+    val rows = CsvParser.parse("name\n\"\"\nx\n")
+    rows should have size 2
+    rows(0)("name") shouldBe CellValue.Null
+    rows(1)("name") shouldBe CellValue.Str("x")
+  }
+
+  it should "keep a quoted empty single-column row in the incremental parser" in {
+    CsvParser
+      .parseRecordsIncremental(Iterator("name", "\"\"", "", "x"))
+      .map(_.toList)
+      .toList shouldBe List(List("name"), List(""), List("x"))
+  }
+
   // ── RFC 4180 compliance: mid-field quote (#126) ──────────────────────────
 
   it should "treat an unescaped quote mid-field as a literal character" in {
