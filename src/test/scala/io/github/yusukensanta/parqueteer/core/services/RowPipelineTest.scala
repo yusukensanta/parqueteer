@@ -117,14 +117,52 @@ class RowPipelineTest extends AnyFlatSpec with Matchers with TimeLimits:
   }
 
   it should "propagate an exception thrown by consume without leaving producers blocked" in {
-    val thrown = failAfter(10.seconds) {
+    val started  = new AtomicInteger(0)
+    val finished = new AtomicInteger(0)
+    val thrown   = failAfter(10.seconds) {
       intercept[IllegalArgumentException] {
         RowPipeline.run((1 to 4).toList, parallelism = 4, queueCapacity = 1) { (item, sink) =>
-          (1 to 100).foreach(_ => sink(row(item)))
-          Right(100L)
+          started.incrementAndGet()
+          try
+            (1 to 100).foreach(_ => sink(row(item)))
+            Right(100L)
+          finally finished.incrementAndGet(): Unit
         }(_ => throw new IllegalArgumentException("consumer rejected row"))
       }
     }
     thrown.getMessage shouldBe "consumer rejected row"
+    // Every worker that started must have been released (interrupted out of
+    // its blocked put) rather than left parked on a queue no one reads.
+    failAfter(5.seconds) {
+      while finished.get < started.get do Thread.sleep(10)
+    }
+    started.get should be > 0
+  }
+
+  it should "not leak an InterruptedException from a worker blocked on its final put" in {
+    // Item 1 fills its queue to capacity and then blocks putting DoneEvent
+    // while the consumer is still waiting on item 0, which fails. The
+    // consumer's shutdownNow() then interrupts that blocked put.
+    val uncaught   = new java.util.concurrent.atomic.AtomicReference[Throwable](null)
+    val prev       = Thread.getDefaultUncaughtExceptionHandler
+    val item1Ready = new java.util.concurrent.CountDownLatch(1)
+    Thread.setDefaultUncaughtExceptionHandler((_, t) => uncaught.set(t))
+    try
+      val result = failAfter(10.seconds) {
+        RowPipeline.run(List(0, 1), parallelism = 2, queueCapacity = 1) { (item, sink) =>
+          if item == 0 then
+            item1Ready.await()
+            Thread.sleep(50) // let item 1 reach its blocking put
+            Left("item 0 failed")
+          else
+            sink(row(item))
+            item1Ready.countDown()
+            Right(1L)
+        }(_ => ())
+      }
+      result shouldBe Left("item 0 failed")
+      Thread.sleep(200)
+      uncaught.get shouldBe null
+    finally Thread.setDefaultUncaughtExceptionHandler(prev)
   }
 end RowPipelineTest

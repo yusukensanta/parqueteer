@@ -66,19 +66,21 @@ object RowPipeline:
           // Every exit path must leave a terminal event on the queue: the
           // consumer blocks on take() until it sees one, so a throw that
           // skipped it would hang the run forever.
-          val terminal: Option[Event[E]] =
-            try
-              Some(fetchOne(item, row => queues(idx).put(RowEvent(row))) match
-                case Right(n)  => DoneEvent(n)
-                case Left(err) => ErrorEvent(err))
-            catch
-              // shutdownNow() interrupted us because the consumer already
-              // stopped; no one will read this queue again.
-              case _: InterruptedException =>
-                Thread.currentThread().interrupt()
-                None
-              case t: Throwable => Some(CrashEvent(t))
-          terminal.foreach(queues(idx).put)
+          try
+            val terminal: Event[E] =
+              try
+                fetchOne(item, row => queues(idx).put(RowEvent(row))) match
+                  case Right(n)  => DoneEvent(n)
+                  case Left(err) => ErrorEvent(err)
+              catch
+                case ie: InterruptedException => throw ie
+                case t: Throwable             => CrashEvent(t)
+            queues(idx).put(terminal)
+          catch
+            // shutdownNow() interrupted us — while fetching, or while blocked
+            // putting the terminal event on a full queue — because the
+            // consumer already stopped; no one will read this queue again.
+            case _: InterruptedException => Thread.currentThread().interrupt()
         }
       }
       var total              = 0L
