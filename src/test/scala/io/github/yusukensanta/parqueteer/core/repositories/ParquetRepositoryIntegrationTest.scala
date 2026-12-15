@@ -428,11 +428,10 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "fall back to sequential when filter is set (no parallel + filter)" taggedAs IntegrationTest in {
+  it should "apply a filter in parallel mode" taggedAs IntegrationTest in {
     val loc = LocalPath(tempFile().getAbsolutePath)
     repo.writeContent(loc, sampleData, None).isSuccess shouldBe true
 
-    // filter = Some(...) forces sequential path even with parallelism > 1
     val result = repo.readContent(
       ParquetFile(loc),
       ReadConfig(parallelism = 4, filter = Some("""name = "Alice""""))

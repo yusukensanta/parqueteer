@@ -47,28 +47,19 @@ private[cli] object ReadCommands:
       globalOptions: GlobalOptions
   ): Int =
     import cmd.{filePath, maxRows, columns, filter, format, parallelism, streaming}
-    val effectiveParallelism =
-      if filter.isDefined && parallelism > 1 then
-        if !globalOptions.quiet then
-          System.err.println(
-            "[parqueteer] warning: --filter disables parallel mode; falling back to sequential read."
-          )
-        1
-      else parallelism
-
     val readConfig = ReadConfig(
       maxRows = maxRows,
       columns = columns,
       filter = filter,
       outputFormat = format,
-      parallelism = effectiveParallelism
+      parallelism = parallelism
     )
 
     val effectiveStreaming = streaming || (format == OutputFormat.NDJSON)
 
-    if effectiveStreaming && effectiveParallelism > 1 && !globalOptions.quiet then
+    if effectiveStreaming && parallelism > 1 && !globalOptions.quiet then
       System.err.println(
-        s"[parqueteer] warning: --parallelism $effectiveParallelism is ignored in streaming mode; streaming is always sequential."
+        s"[parqueteer] warning: --parallelism $parallelism is ignored in streaming mode; streaming is always sequential."
       )
 
     if effectiveStreaming && format == OutputFormat.Pretty && !globalOptions.quiet

@@ -19,6 +19,7 @@ import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType}
 import java.time.temporal.ChronoUnit
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.column.page.PageReadStore
+import org.apache.parquet.filter2.compat.FilterCompat
 import org.apache.parquet.io.ColumnIOFactory
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.convert.GroupRecordConverter
@@ -267,12 +268,14 @@ private[repositories] object ParquetRecordDecoder:
   def decodePageStore(
       pageStore: PageReadStore,
       fileSchema: MessageType,
-      requestedSchema: MessageType
+      requestedSchema: MessageType,
+      recordFilter: FilterCompat.Filter = FilterCompat.NOOP
   ): List[Map[String, CellValue]] =
     val columnIO =
       new ColumnIOFactory().getColumnIO(requestedSchema, fileSchema)
-    val converter    = new GroupRecordConverter(requestedSchema)
-    val recordReader = columnIO.getRecordReader(pageStore, converter)
+    val converter = new GroupRecordConverter(requestedSchema)
+    // With a filter, read() returns null for each record the filter rejects.
+    val recordReader = columnIO.getRecordReader(pageStore, converter, recordFilter)
     val rowCount     = pageStore.getRowCount
     val result       = List.newBuilder[Map[String, CellValue]]
     var i            = 0L

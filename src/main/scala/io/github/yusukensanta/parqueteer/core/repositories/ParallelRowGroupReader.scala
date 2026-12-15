@@ -1,17 +1,20 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, ReadConfig}
-import io.github.yusukensanta.parqueteer.core.util.DaemonThreadFactory
+import io.github.yusukensanta.parqueteer.core.util.{DaemonThreadFactory, RowLimiter}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
+import org.apache.parquet.filter2.compat.FilterCompat
+import org.apache.parquet.filter2.predicate.SchemaCompatibilityValidator
+import org.apache.parquet.filter2.statisticslevel.StatisticsFilter
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.{BlockMetaData, ParquetMetadata}
 import org.apache.parquet.ParquetReadOptions
 import org.apache.parquet.schema.MessageType
 import org.slf4j.LoggerFactory
 import scala.concurrent.{Await, ExecutionContext, Future}
-import java.util.concurrent.{Executors, TimeoutException}
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.{ExecutorService, Executors, TimeoutException}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
@@ -19,128 +22,207 @@ private[repositories] object ParallelRowGroupReader:
 
   private val logger = LoggerFactory.getLogger(getClass)
 
+  private type Row = Map[String, CellValue]
+
+  /**
+   * Reads row groups concurrently and returns their rows in file order, cut to `config.maxRows`.
+   *
+   * With a `recordFilter`, each worker applies it while decoding its row group, the same record-level filter
+   * parquet-mr's sequential reader applies, so the rows and their order match the sequential path. The second value
+   * is true when a filtered read found more matching rows past the limit; it is always false without a filter, where
+   * the caller derives truncation from the footer's row count.
+   */
   def read(
       path: HadoopPath,
       conf: Configuration,
       config: ReadConfig,
       fileSchema: MessageType,
       blocks: List[BlockMetaData],
-      footerMeta: ParquetMetadata
-  ): List[Map[String, CellValue]] =
-    val selectedBlocks = config.maxRows match
-      case None        => blocks
-      case Some(limit) =>
-        var cumulative = 0L
-        blocks.takeWhile { block =>
-          if cumulative >= limit then false
-          else
-            cumulative += block.getRowCount; true
-        }
-
+      footerMeta: ParquetMetadata,
+      recordFilter: Option[FilterCompat.Filter] = None
+  ): (List[Row], Boolean) =
     val requestedSchema = config.columns match
       case Some(cols) if cols.nonEmpty =>
         ParquetSchemaBuilder.projectSchema(fileSchema, cols)
       case _ => fileSchema
+    val requestedNames =
+      requestedSchema.getColumns.asScala.map(_.getPath.mkString(".")).toSet
 
+    recordFilter match
+      case None =>
+        val indexed        = blocks.zipWithIndex
+        val selectedBlocks = config.maxRows match
+          case None        => indexed
+          case Some(limit) =>
+            var cumulative = 0L
+            indexed.takeWhile { (block, _) =>
+              if cumulative >= limit then false
+              else
+                cumulative += block.getRowCount; true
+            }
+        val nullRowsAllotted = new AtomicLong(
+          config.maxRows.getOrElse(Long.MaxValue)
+        )
+        val rows = runInOrder(config, selectedBlocks, stopAfter = None) { (block, index) =>
+          readBlock(
+            path,
+            conf,
+            footerMeta,
+            block,
+            index,
+            fileSchema,
+            requestedSchema,
+            requestedNames,
+            Some(nullRowsAllotted),
+            FilterCompat.NOOP
+          )
+        }
+        (RowLimiter.limitList(rows, config.maxRows), false)
+
+      case Some(filter) =>
+        // Validate the predicate against the file schema and drop row groups
+        // whose statistics rule out a match: the STATISTICS level of
+        // parquet-mr's RowGroupFilter, which its sequential reader applies by
+        // default, so a type mismatch raises the same error on both paths.
+        val indexed    = blocks.zipWithIndex
+        val candidates = filter match
+          case p: FilterCompat.FilterPredicateCompat =>
+            val predicate = p.getFilterPredicate
+            SchemaCompatibilityValidator.validate(predicate, fileSchema)
+            indexed.filterNot((b, _) => StatisticsFilter.canDrop(predicate, b.getColumns))
+          case _ => indexed
+        // Matching rows per row group are unknown up front, so every candidate
+        // is scheduled; once the rows read so far (in file order) exceed the
+        // limit, the rest are skipped. One row past the limit is what tells a
+        // truncated result from an exact fit, as the sequential peek does.
+        val stopAfter = config.maxRows.map(l => if l == Long.MaxValue then l else l + 1)
+        val rows      = runInOrder(config, candidates, stopAfter) { (block, index) =>
+          readBlock(
+            path,
+            conf,
+            footerMeta,
+            block,
+            index,
+            fileSchema,
+            requestedSchema,
+            requestedNames,
+            None,
+            filter
+          )
+        }
+        val hasMore =
+          config.maxRows.exists(limit => limit < Int.MaxValue && rows.sizeIs > limit.toInt)
+        (RowLimiter.limitList(rows, config.maxRows), hasMore)
+    end match
+  end read
+
+  // Runs `readOne` for every block on a pool of `config.parallelism` threads
+  // and concatenates the results in block order. With `stopAfter`, blocks
+  // not yet started are skipped once the rows gathered so far, in order,
+  // reach that count.
+  private def runInOrder(
+      config: ReadConfig,
+      blocks: List[(BlockMetaData, Int)],
+      stopAfter: Option[Long]
+  )(readOne: (BlockMetaData, Int) => List[Row]): List[Row] =
     val pool = Executors.newFixedThreadPool(
       config.parallelism.max(1),
       new DaemonThreadFactory("parqueteer-parallel-read")
     )
     try
       given ExecutionContext = ExecutionContext.fromExecutor(pool)
-      val requestedNames     =
-        requestedSchema.getColumns.asScala.map(_.getPath.mkString(".")).toSet
-      val nullRowsAllotted = new AtomicLong(
-        config.maxRows.getOrElse(Long.MaxValue)
-      )
-      val futures = selectedBlocks.map { block =>
-        Future {
-          readBlock(
-            path,
-            conf,
-            footerMeta,
-            block,
-            fileSchema,
-            requestedSchema,
-            requestedNames,
-            nullRowsAllotted
-          )
-        }
+      val stopped            = new AtomicBoolean(false)
+      val futures            = blocks.map { (block, index) =>
+        Future(if stopped.get then Nil else readOne(block, index))
       }
-      val allRows =
-        try Await.result(Future.sequence(futures), config.readTimeout).flatten
-        catch
-          case _: TimeoutException =>
-            // Cancel in-flight block reads immediately instead of letting them
-            // run to completion in the background, burning I/O for a result
-            // nobody will use — shutdown() (in the finally below) only stops
-            // queued-but-not-yet-started tasks.
-            pool.shutdownNow()
-            throw new RuntimeException(
-              s"parallel read timed out after ${config.readTimeout} — " +
-                "retry with --parallelism 1, or check network connectivity"
-            )
-      io.github.yusukensanta.parqueteer.core.util.RowLimiter
-        .limitList(allRows, config.maxRows)
+      val deadline = config.readTimeout.fromNow
+      val out      = List.newBuilder[Row]
+      var gathered = 0L
+      val it       = futures.iterator
+      while it.hasNext && !stopped.get do
+        val rows =
+          try
+            Await.result(it.next(), deadline.timeLeft.max(scala.concurrent.duration.Duration.Zero))
+          catch case _: TimeoutException => timedOut(pool, config)
+        out ++= rows
+        gathered += rows.size
+        if stopAfter.exists(gathered >= _) then
+          stopped.set(true)
+          // Blocks already in flight are no longer needed.
+          pool.shutdownNow()
+      out.result()
     finally pool.shutdown()
     end try
+  end runInOrder
 
-  end read
+  private def timedOut(pool: ExecutorService, config: ReadConfig): Nothing =
+    // Cancel in-flight block reads immediately instead of letting them run to
+    // completion in the background, burning I/O for a result nobody will use
+    // — shutdown() (in the finally above) only stops queued-but-not-yet-started
+    // tasks.
+    pool.shutdownNow()
+    throw new RuntimeException(
+      s"parallel read timed out after ${config.readTimeout} — " +
+        "retry with --parallelism 1, or check network connectivity"
+    )
 
   private def readBlock(
       path: HadoopPath,
       conf: Configuration,
       footerMeta: ParquetMetadata,
       block: BlockMetaData,
+      blockIndex: Int,
       fileSchema: MessageType,
       requestedSchema: MessageType,
       requestedNames: Set[String],
-      nullRowsAllotted: AtomicLong
-  ): List[Map[String, CellValue]] =
+      nullRowsAllotted: Option[AtomicLong],
+      recordFilter: FilterCompat.Filter
+  ): List[Row] =
     val colChunks      = block.getColumns.asScala.toList
     val relevantChunks =
       if requestedNames.isEmpty then colChunks
       else colChunks.filter(c => requestedNames.contains(c.getPath.toDotString))
-    if relevantChunks.isEmpty then
-      logger.warn(
-        s"Row group (${block.getRowCount} rows) has no chunks matching " +
-          s"requested columns $requestedNames — fabricating null rows for schema evolution."
-      )
-      val nullRow = requestedSchema.getColumns.asScala
-        .map(col => col.getPath.mkString(".") -> CellValue.Null)
-        .toMap
-      val rowCount = block.getRowCount
-      if rowCount > Int.MaxValue then
-        throw new IllegalStateException(
-          s"Row group has $rowCount rows — exceeds Int.MaxValue; use sequential read (--parallelism 1)"
+    nullRowsAllotted match
+      // Fabricated rows have no values to test a filter against, so a
+      // filtered read leaves this case to parquet-mr, as the sequential
+      // reader does.
+      case Some(allotted) if relevantChunks.isEmpty =>
+        logger.warn(
+          s"Row group (${block.getRowCount} rows) has no chunks matching " +
+            s"requested columns $requestedNames — fabricating null rows for schema evolution."
         )
-      val prev =
-        nullRowsAllotted.getAndUpdate(r => r - rowCount.min(r))
-      val rowsToFabricate = rowCount.min(prev).toInt
-      List.fill(rowsToFabricate)(nullRow)
-    else
-      val rangeStart = relevantChunks.map(_.getStartingPos).min
-      val rangeEnd   =
-        relevantChunks.map(c => c.getStartingPos + c.getTotalSize).max
-      val readOptions = ParquetReadOptions
-        .builder()
-        .withRange(rangeStart, rangeEnd)
-        .build()
-      // Passing the already-parsed footer avoids ParquetFileReader re-reading
-      // and re-parsing it from `path` — on cloud storage that's 2 extra round
-      // trips per row group, which can dominate the parallelism win.
-      Using.resource(
-        new ParquetFileReader(conf, path, footerMeta, readOptions)
-      ) { reader =>
-        val pageStore = reader.readNextRowGroup()
-        if pageStore == null then List.empty[Map[String, CellValue]]
-        else
-          ParquetRecordDecoder.decodePageStore(
-            pageStore,
-            fileSchema,
-            requestedSchema
+        val nullRow = requestedSchema.getColumns.asScala
+          .map(col => col.getPath.mkString(".") -> CellValue.Null)
+          .toMap
+        val rowCount = block.getRowCount
+        if rowCount > Int.MaxValue then
+          throw new IllegalStateException(
+            s"Row group has $rowCount rows — exceeds Int.MaxValue; use sequential read (--parallelism 1)"
           )
-      }
-    end if
+        val prev =
+          allotted.getAndUpdate(r => r - rowCount.min(r))
+        val rowsToFabricate = rowCount.min(prev).toInt
+        List.fill(rowsToFabricate)(nullRow)
+      case _ =>
+        // Passing the already-parsed footer avoids ParquetFileReader re-reading
+        // and re-parsing it from `path` — on cloud storage that's 2 extra round
+        // trips per row group, which can dominate the parallelism win.
+        Using.resource(
+          new ParquetFileReader(conf, path, footerMeta, ParquetReadOptions.builder().build())
+        ) { reader =>
+          // A reader built from a footer keeps every row group of that footer
+          // (a range in the read options only applies when the reader parses
+          // the footer itself), so the row group is picked by its index.
+          val pageStore = reader.readRowGroup(blockIndex)
+          if pageStore == null then List.empty[Row]
+          else
+            ParquetRecordDecoder.decodePageStore(
+              pageStore,
+              fileSchema,
+              requestedSchema,
+              recordFilter
+            )
+        }
+    end match
   end readBlock
 end ParallelRowGroupReader
