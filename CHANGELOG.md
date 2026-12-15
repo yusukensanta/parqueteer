@@ -5,29 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **Note:** Entries below are curated, user-facing highlights. Patch releases are
-> rolled into the section of their minor version (0.10.x has more than 190 patch
-> releases). Every tagged release also gets auto-generated GitHub release notes from
-> commit history; see [releases](https://github.com/yusukensanta/parqueteer/releases)
-> for the full list.
+> **Note:** Entries below are curated, user-facing highlights. Patch releases up to
+> v0.10.195 are rolled into the section of their minor version (0.10.x had more than
+> 190 of them); later releases get their own section. Every tagged release also gets
+> auto-generated GitHub release notes from commit history; see
+> [releases](https://github.com/yusukensanta/parqueteer/releases) for the full list.
 
 ## [Unreleased]
 
-Changes merged after v0.10.195.
+## [0.10.196] - 2026-12-16
+
+Changes since v0.10.195.
 
 ### Added
+- `--filter` takes `>`, `>=`, `<`, `<=` and `BETWEEN` on string, DATE and TIMESTAMP columns with double-quoted literals (ISO-8601 for dates and timestamps; a timestamp without an offset is read as UTC), and still skips row groups by statistics (#637)
+- `--filter` takes `LIKE` and `NOT LIKE` on string columns (`%`, `_`, optional `ESCAPE`), case-sensitive; NULL matches neither (#640)
+- `convert` writes parquet → CSV/JSON/NDJSON output directly to `s3://`, `gs://` and `abfss://` URIs; an existing object is refused (exit 8) and a failed write is cleaned up (#638)
 - `write`/`convert` write JSON/NDJSON objects as STRUCT and arrays as LIST columns (standard 3-level layout), nested to any depth; `--schema` contracts, `convert` (parquet → parquet) and `merge` accept STRUCT/LIST columns (#639)
 
 ### Changed
+- `read --parallel` stays parallel when `--filter` is set instead of falling back to a sequential read (#642)
+- The error for `IS NULL` on a group column now suggests testing a leaf instead (e.g. `addr.city IS NULL`) (#641)
 - JSON objects and arrays in input are no longer written as JSON text in a STRING column, unless a column mixes them with scalars (#639)
 - `read` returns STRUCT columns and LIST columns (standard and legacy layouts) as nested JSON objects and arrays instead of `null`, the first element or a `[a, b]` string; a repeated field nested in a group reads as an array of all its values, the same with or without `--parallel` (#639)
 - `read` without `--parallel` now decodes columns the way `--parallel` does: a FIXED_LEN_BYTE_ARRAY column other than DECIMAL (UUID, FLOAT16, hashes) is bytes instead of garbled text, and a MAP column is `null` (with a warning) instead of its internal `MapParquetRecord(...)` text (#639)
 - Config files may omit fields and whole sections (#629)
 
 ### Fixed
+- `read --parallel` without `--filter` returned the first row group repeated instead of the file's rows on any file with more than one row group (#642)
 - `config --validate` exits non-zero on an unparsable config file (#635)
 - Pipelined cloud fetch workers surface their exceptions instead of hanging (#630)
-- Never overwrite an existing output, and delete the partial output of a failed write (#631)
+- Never overwrite an existing output, and delete the partial output of a failed write; every write path now refuses an existing output with exit 8 (one `write` path used to exit 1) (#631)
 - Terminal control codes in column names and footer metadata are stripped from text output (#632)
 - CSV rows with a single column whose value is a quoted empty string are kept (#633)
 
@@ -280,7 +288,8 @@ Covers v0.10.0 through v0.10.195 (latest: 2026-11-18).
 - Base implementation of Parquet file operations
 - Command-line interface with subcommands
 
-[Unreleased]: https://github.com/yusukensanta/parqueteer/compare/v0.10.195...HEAD
+[Unreleased]: https://github.com/yusukensanta/parqueteer/compare/v0.10.196...HEAD
+[0.10.196]: https://github.com/yusukensanta/parqueteer/compare/v0.10.195...v0.10.196
 [0.10.0]: https://github.com/yusukensanta/parqueteer/compare/v0.9.7...v0.10.195
 [0.9.1]: https://github.com/yusukensanta/parqueteer/compare/v0.8.3...v0.9.7
 [0.8.0]: https://github.com/yusukensanta/parqueteer/compare/v0.7.1...v0.8.3
