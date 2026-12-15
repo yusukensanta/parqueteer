@@ -216,4 +216,139 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       .head shouldBe
       legacyExpected
   }
+
+  // Repeated fields nested in records, at any depth: each is a list of its
+  // values, as pyarrow reads them, on every read path.
+  private val nestedRepeated = MessageTypeParser.parseMessageType(
+    """message m {
+      |  optional group n1 (LIST) { repeated group b { repeated group c { repeated int32 d; } } }
+      |  optional group n2 (LIST) { repeated group b { repeated group c { repeated group e { repeated int32 d; } } } }
+      |  optional group n3 (LIST) { repeated group list { optional int32 x; repeated int32 y; } }
+      |  optional group n4 (LIST) { repeated group list { optional group element { repeated int32 y; optional int32 z; } } }
+      |  optional group n5 { optional int32 k; repeated group r { optional int32 v; } }
+      |  optional group n6 (LIST) { repeated group list { optional int32 foo; } }
+      |}""".stripMargin
+  )
+
+  private def writeNestedRepeated(): String =
+    val f = Files.createTempFile("parqueteer_nested_repeated_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val writer =
+      ExampleParquetWriter
+        .builder(new HadoopPath(f.getAbsolutePath))
+        .withType(nestedRepeated)
+        .build()
+    try
+      val factory = new SimpleGroupFactory(nestedRepeated)
+      val g       = factory.newGroup()
+      g.addGroup("n1").addGroup("b").addGroup("c").append("d", 1).append("d", 2).append("d", 3)
+      g.addGroup("n2")
+        .addGroup("b")
+        .addGroup("c")
+        .addGroup("e")
+        .append("d", 1)
+        .append("d", 2)
+        .append("d", 3)
+      g.addGroup("n3").addGroup("list").append("x", 1).append("y", 1).append("y", 2)
+      g.addGroup("n4")
+        .addGroup("list")
+        .addGroup("element")
+        .append("y", 7)
+        .append("y", 8)
+        .append("z", 9)
+      val n5 = g.addGroup("n5").append("k", 1)
+      n5.addGroup("r").append("v", 1)
+      n5.addGroup("r").append("v", 2)
+      val n6 = g.addGroup("n6")
+      n6.addGroup("list").append("foo", 1)
+      n6.addGroup("list")
+      writer.write(g)
+      // A nested repeated field with no values is an empty list.
+      val empty = factory.newGroup()
+      empty.addGroup("n3").addGroup("list").append("x", 2)
+      empty.addGroup("n5").append("k", 2)
+      writer.write(empty)
+    finally writer.close()
+    end try
+    f.getAbsolutePath
+  end writeNestedRepeated
+
+  private def ints(values: Int*) = CellValue.Arr(values.map(CellValue.I32(_)).toVector)
+
+  private val nestedRepeatedExpected = List(
+    Map(
+      "n1" -> CellValue.Arr(
+        Vector(struct("c" -> CellValue.Arr(Vector(struct("d" -> ints(1, 2, 3))))))
+      ),
+      "n2" -> CellValue.Arr(
+        Vector(
+          struct(
+            "c" -> CellValue.Arr(
+              Vector(struct("e" -> CellValue.Arr(Vector(struct("d" -> ints(1, 2, 3))))))
+            )
+          )
+        )
+      ),
+      "n3" -> CellValue.Arr(Vector(struct("x" -> CellValue.I32(1), "y" -> ints(1, 2)))),
+      "n4" -> CellValue.Arr(Vector(struct("y" -> ints(7, 8), "z" -> CellValue.I32(9)))),
+      "n5" -> struct(
+        "k" -> CellValue.I32(1),
+        "r" -> CellValue.Arr(
+          Vector(struct("v" -> CellValue.I32(1)), struct("v" -> CellValue.I32(2)))
+        )
+      ),
+      "n6" -> CellValue.Arr(Vector(CellValue.I32(1), CellValue.Null))
+    ),
+    Map(
+      "n1" -> CellValue.Null,
+      "n2" -> CellValue.Null,
+      "n3" -> CellValue.Arr(Vector(struct("x" -> CellValue.I32(2), "y" -> ints()))),
+      "n4" -> CellValue.Null,
+      "n5" -> struct("k" -> CellValue.I32(2), "r" -> CellValue.Arr(Vector.empty)),
+      "n6" -> CellValue.Null
+    )
+  )
+
+  "repeated fields nested in records" should "decode as complete lists on every read path" in {
+    val file = ParquetFile(LocalPath(writeNestedRepeated()))
+    List(1, 4).foreach { parallelism =>
+      repo.readContent(file, ReadConfig(parallelism = parallelism)).get.rows shouldBe
+        nestedRepeatedExpected
+      val streamed = List.newBuilder[Map[String, CellValue]]
+      repo.streamContent(file, ReadConfig(parallelism = parallelism))(streamed += _).get shouldBe 2L
+      streamed.result() shouldBe nestedRepeatedExpected
+      List("n1", "n2", "n3", "n4", "n5", "n6").foreach { column =>
+        repo
+          .readContent(file, ReadConfig(columns = Some(List(column)), parallelism = parallelism))
+          .get
+          .rows shouldBe nestedRepeatedExpected.map(row => Map(column -> row(column)))
+      }
+    }
+  }
+
+  it should "have write types, so convert copies them as standard lists" in {
+    val path  = writeNestedRepeated()
+    val types = List(
+      "n1" -> "LIST<STRUCT<c:LIST<STRUCT<d:LIST<INT32>>>>>",
+      "n2" -> "LIST<STRUCT<c:LIST<STRUCT<e:LIST<STRUCT<d:LIST<INT32>>>>>>>",
+      "n3" -> "LIST<STRUCT<x:INT32,y:LIST<INT32>>>",
+      "n4" -> "LIST<STRUCT<y:LIST<INT32>,z:INT32>>",
+      "n5" -> "STRUCT<k:INT32,r:LIST<STRUCT<v:INT32>>>",
+      "n6" -> "LIST<INT32>"
+    )
+    repo.readSchemaFields(ParquetFile(LocalPath(path))).get.map(f => f.name -> f.dataType) shouldBe
+      types
+    val out = Files.createTempFile("parqueteer_nested_repeated_copy_", ".parquet").toFile
+    out.delete()
+    out.deleteOnExit()
+    val service = new io.github.yusukensanta.parqueteer.core.services.ParquetService(repo)
+    service.convertParquetFile(path, out.getAbsolutePath, ConversionConfig()) shouldBe Right(2L)
+    val copy = ParquetFile(LocalPath(out.getAbsolutePath))
+    repo.readSchemaFields(copy).get.map(f => f.name -> f.dataType) shouldBe types
+    List(1, 4).foreach { parallelism =>
+      repo.readContent(copy, ReadConfig(parallelism = parallelism)).get.rows shouldBe
+        nestedRepeatedExpected
+    }
+  }
 end NestedSchemaFileTest

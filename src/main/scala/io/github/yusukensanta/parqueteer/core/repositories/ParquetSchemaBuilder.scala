@@ -135,42 +135,32 @@ private[repositories] object ParquetSchemaBuilder:
    * For an unannotated group whose only field is repeated (spec rule 3's
    * element, e.g. `repeated group b { repeated int32 c; }`), that field. The
    * group is a struct and the field, a repeated field outside a LIST, is a
-   * list of its values: `{"c": [1, 2]}`. Only used for a legacy list's
-   * element.
+   * list of its values: `{"c": [1, 2]}`.
    */
-  private[repositories] def implicitListElement(group: GroupType): Option[Type] =
+  private def implicitListElement(group: GroupType): Option[Type] =
     Option.when(
       group.getLogicalTypeAnnotation == null && group.getFieldCount == 1 &&
         group.getType(0).isRepetition(Type.Repetition.REPEATED)
     )(group.getType(0))
 
   /**
-   * The file schema with each spec-rule-3 list element (see
-   * implicitListElement) annotated as a LIST, so parquet4s collects its
-   * repeated field's values instead of keeping only the last one (the
-   * decoder turns them back into the struct). Physically identical, so
-   * usable as a requested schema. None when no such element exists.
+   * True when a top-level group holds a repeated field at any depth (a LIST's
+   * repeated layer, or a repeated field nested in a record), MAPs aside.
+   * parquet4s keeps only the last value of a repeated field nested in a
+   * record and skips some list layouts, so such a schema is read with the
+   * Group API (ParquetRecordDecoder.decodeGroup), as the parallel reader does.
    */
-  private[repositories] def withImplicitListsAnnotated(schema: MessageType): Option[MessageType] =
-    var changed                                          = false
-    def rewrite(t: Type, isLegacyElement: Boolean): Type =
-      if t.isPrimitive then t
-      else
-        val g             = t.asGroupType
-        val elementOfThis =
-          if isListGroup(g) then listElement(g).filter(_ eq g.getType(0)) else None
-        val fields = g.getFields.asScala.toList.map(f => rewrite(f, elementOfThis.exists(_ eq f)))
-        if isLegacyElement && implicitListElement(g).isDefined then
-          changed = true
-          Types
-            .buildGroup(g.getRepetition)
-            .as(LogicalTypeAnnotation.listType())
-            .addFields(fields*)
-            .named(g.getName)
-        else g.withNewFields(fields.asJava)
-    val rewritten =
-      new MessageType(schema.getName, schema.getFields.asScala.toList.map(rewrite(_, false)).asJava)
-    Option.when(changed)(rewritten)
+  private[repositories] def needsGroupDecoding(schema: MessageType): Boolean =
+    def holdsRepeated(g: GroupType): Boolean =
+      !g.getLogicalTypeAnnotation.isInstanceOf[LogicalTypeAnnotation.MapLogicalTypeAnnotation] &&
+        g.getFields.asScala.exists(f =>
+          f.isRepetition(Type.Repetition.REPEATED) || (!f.isPrimitive && holdsRepeated(
+            f.asGroupType
+          ))
+        )
+    schema.getFields.asScala.exists(f =>
+      !f.isPrimitive && !f.isRepetition(Type.Repetition.REPEATED) && holdsRepeated(f.asGroupType)
+    )
 
   /** True for a LIST-annotated group with a layout [[listElement]] understands. */
   private[repositories] def isListGroup(group: GroupType): Boolean =
@@ -185,24 +175,18 @@ private[repositories] object ParquetSchemaBuilder:
   /**
    * The write-schema type of a field read from a file, if parqueteer can
    * write it back: a primitive, a STRUCT of writable fields, or a standard
-   * LIST of a writable element. None for MAPs, repeated fields outside a
-   * LIST and other group layouts. Nested requiredness is not kept (see
+   * LIST of a writable element; a repeated field nested in a STRUCT is a LIST
+   * of its values. None for MAPs, a repeated top-level field and other
+   * group layouts. Nested requiredness is not kept (see
    * typeFromExpr).
    */
   private[repositories] def writableTypeOf(t: Type): Option[TypeExpr] =
     if t.isRepetition(Type.Repetition.REPEATED) then None else writableShapeOf(t)
 
-  // A legacy list's element is its repeated field itself, written back as a
-  // standard list element; in a group whose one field is repeated, that
-  // field is written as a standard LIST.
-  private def writableElementOf(t: Type): Option[TypeExpr] =
-    if !t.isPrimitive then
-      implicitListElement(t.asGroupType) match
-        case Some(inner) =>
-          writableElementOf(inner).map(e =>
-            TypeExpr.Struct(List(inner.getName -> TypeExpr.ListOf(e)))
-          )
-        case None => writableShapeOf(t)
+  // A field of a record: a repeated one (outside a LIST) is a list of its
+  // values, written back as a standard LIST.
+  private def writableFieldOf(t: Type): Option[TypeExpr] =
+    if t.isRepetition(Type.Repetition.REPEATED) then writableShapeOf(t).map(TypeExpr.ListOf(_))
     else writableShapeOf(t)
 
   // As writableTypeOf, without the repetition check.
@@ -219,11 +203,11 @@ private[repositories] object ParquetSchemaBuilder:
       group.getLogicalTypeAnnotation match
         case _: LogicalTypeAnnotation.ListLogicalTypeAnnotation =>
           listElement(group)
-            .flatMap(e => if e eq group.getType(0) then writableElementOf(e) else writableTypeOf(e))
+            .flatMap(e => if e eq group.getType(0) then writableShapeOf(e) else writableTypeOf(e))
             .map(TypeExpr.ListOf(_))
         case null if group.getFieldCount > 0 =>
           val fields =
-            group.getFields.asScala.toList.map(f => writableTypeOf(f).map(f.getName -> _))
+            group.getFields.asScala.toList.map(f => writableFieldOf(f).map(f.getName -> _))
           Option.when(fields.forall(_.isDefined))(TypeExpr.Struct(fields.flatten))
         case _ => None
 
