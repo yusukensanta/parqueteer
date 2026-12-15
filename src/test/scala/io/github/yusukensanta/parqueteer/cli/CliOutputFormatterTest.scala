@@ -627,4 +627,29 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val obj    = parse(result).toOption.get.asObject.get
     obj("count").get.asNumber.get.toLong.get shouldBe 0L
   }
+
+  "CliOutputFormatter terminal safety" should "strip control codes and line breaks from stats names and min/max" in {
+    val stats = FileStats(
+      List(ColumnStats("n\u001b[2Jm", "BINARY", 0L, Some("a\u001b]0;t\u0007"), Some("z\rx"))),
+      totalRows = 1L,
+      rowGroupCount = 1L
+    )
+    val out = CliOutputFormatter.formatStatsTable(stats)
+    out should not include "\u001b"
+    out should not include "\r"
+    out should include("n[2Jm")
+  }
+
+  it should "strip control codes from column names in a schema diff" in {
+    val diff = SchemaDiff(
+      added = List(ColumnInfo("new\u001b[2J", "INT64", isOptional = true, 1, 0, "SNAPPY")),
+      removed = Nil,
+      changed = Nil,
+      unchanged = List("same\rfake")
+    )
+    val out = CliOutputFormatter.formatSchemaDiffTable("a.parquet", "b.parquet", diff)
+    out should not include "\u001b"
+    out should not include "\r"
+    out should include("+ new[2J (INT64, optional)")
+  }
 end CliOutputFormatterTest

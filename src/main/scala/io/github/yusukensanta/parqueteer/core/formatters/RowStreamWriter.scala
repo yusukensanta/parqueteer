@@ -147,7 +147,7 @@ object RowStreamWriter:
       nameToIndex = indexColumns(columns)
       widths = tf.calculateColumnWidths(columns, sample.toList)
       out.println(tf.drawTopBorder(widths))
-      out.println(tf.drawRow(columns.map(CellValue.sanitizeTerminal), widths))
+      out.println(tf.drawRow(columns.map(CellValue.sanitizeInline), widths))
       out.println(tf.drawSeparator(widths))
       sample.foreach(r => out.println(tf.drawRow(projectedDisplay(r), widths)))
       flushed = true

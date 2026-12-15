@@ -74,7 +74,7 @@ class PrettyFormatter(
       sb.append("\n\n")
 
       schema.columns.foreach { col =>
-        sb.append(s"  ${colorize(col.name, Cyan)}\n")
+        sb.append(s"  ${colorize(CellValue.sanitizeInline(col.name), Cyan)}\n")
         sb.append(s"    Type: ${colorizeType(col.dataType)}\n")
         sb.append(
           s"    Optional: ${
@@ -111,10 +111,10 @@ class PrettyFormatter(
         sb.append(s"Modified: ${colorize(modified.toString, Cyan)}\n")
       }
 
-      sb.append(s"Version: ${colorize(metadata.version, Yellow)}\n")
+      sb.append(s"Version: ${colorize(CellValue.sanitizeInline(metadata.version), Yellow)}\n")
 
       metadata.createdBy.foreach { creator =>
-        sb.append(s"Created By: ${colorize(creator, Cyan)}\n")
+        sb.append(s"Created By: ${colorize(CellValue.sanitizeInline(creator), Cyan)}\n")
       }
 
       metadata.compressionRatio.foreach { ratio =>
@@ -154,7 +154,7 @@ class PrettyFormatter(
       widths: List[Int]
   ): String =
     val paddedValues = columns.zip(widths).map { case (col, width) =>
-      val truncated = tableFormatter.truncate(CellValue.sanitizeTerminal(col), width)
+      val truncated = tableFormatter.truncate(CellValue.sanitizeInline(col), width)
       colorize(truncated, Bold + Cyan) + " " * (width - tableFormatter
         .displayWidth(truncated))
     }

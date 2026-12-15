@@ -359,4 +359,14 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
     out should not include "\u009b"
     out should include("k[2J = v[31mred")
   }
+
+  it should "keep footer strings with line breaks on one line" in {
+    val evil = report.copy(
+      file = report.file.copy(createdBy = Some("w\rCreated By:      trusted")),
+      keyValueMetadata = List("k" -> "v1\nfake = line")
+    )
+    val out = MetadataFormatter.formatTable(evil)
+    out should not include "\r"
+    out should include("k = v1 fake = line")
+  }
 end MetadataFormatterTest

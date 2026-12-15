@@ -482,4 +482,17 @@ class TableFormatterTest extends AnyFlatSpec with Matchers:
     out should not include "\u009b"
     out should include("Created By:      evil]8;;http://x")
   }
+
+  it should "keep a header with a line break in its column name on one line" in {
+    val content =
+      FileContent(List(Map("a\nb" -> CellValue.I64(1L))), totalRows = 1L, isPartial = false)
+    val lines = formatter.formatContent(content, None).linesIterator.toList
+    lines(1) should startWith("│a b")
+    lines(2) should startWith("├")
+  }
+
+  it should "not let a carriage return in created_by rewrite the line" in {
+    val meta = FileMetadata(1L, None, None, None, "1", Some("x\rCreated By:      trusted"))
+    formatter.formatMetadata(meta) should not include "\r"
+  }
 end TableFormatterTest
