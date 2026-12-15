@@ -1,7 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.formatters
 
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, OutputFormat}
-import io.circe.Json
 import java.io.PrintStream
 
 trait RowStreamWriter:
@@ -18,16 +17,6 @@ object RowStreamWriter:
     val seen = scala.collection.mutable.LinkedHashSet.empty[String]
     rows.foreach(_.keysIterator.foreach(seen += _))
     seen.toList
-
-  private def indexColumns(columns: List[String]): Map[String, Int] =
-    OutputFormatter.indexColumns(columns)
-
-  private def projectRow(
-      row: Map[String, CellValue],
-      nameToIndex: Map[String, Int],
-      numCols: Int
-  ): Array[CellValue] =
-    OutputFormatter.projectRow(row, nameToIndex, numCols)
 
   private def warnUnseenColumns(
       rowKeys: Set[String],
@@ -55,7 +44,7 @@ object RowStreamWriter:
       case OutputFormat.LTSV     => new LTSVRowStreamWriter(out)
 
   private def rowToJson(row: Map[String, CellValue]): String =
-    Json.obj(row.view.mapValues(JsonEncoder.encode).toSeq*).noSpaces
+    JsonEncoder.encodeRow(row).noSpaces
 
   private class NDJSONRowStreamWriter(out: PrintStream) extends RowStreamWriter:
 
@@ -92,7 +81,7 @@ object RowStreamWriter:
     private var warnedUnseen                  = false
 
     private def emitRow(row: Map[String, CellValue]): Unit =
-      val values = projectRow(row, nameToIndex, columns.length)
+      val values = OutputFormatter.projectRow(row, nameToIndex, columns.length)
       out.print(
         values.iterator
           .map(v => CSVFormatter.escapeField(if v == null then "" else v.safeDisplay))
@@ -102,7 +91,7 @@ object RowStreamWriter:
     private def flushSample(): Unit =
       columns = discoverColumns(sample)
       columnsSet = columns.toSet
-      nameToIndex = indexColumns(columns)
+      nameToIndex = OutputFormatter.indexColumns(columns)
       out.print(
         columns
           .map(CSVFormatter.escapeField)
@@ -137,14 +126,16 @@ object RowStreamWriter:
     private var warnedUnseen                  = false
 
     private def projectedDisplay(row: Map[String, CellValue]): List[String] =
-      projectRow(row, nameToIndex, columns.length).iterator
+      OutputFormatter
+        .projectRow(row, nameToIndex, columns.length)
+        .iterator
         .map(v => (if v == null then CellValue.Null else v).safeDisplay)
         .toList
 
     private def flushSample(): Unit =
       columns = discoverColumns(sample)
       columnsSet = columns.toSet
-      nameToIndex = indexColumns(columns)
+      nameToIndex = OutputFormatter.indexColumns(columns)
       widths = tf.calculateColumnWidths(columns, sample.toList)
       out.println(tf.drawTopBorder(widths))
       out.println(tf.drawRow(columns.map(CellValue.sanitizeInline), widths))
@@ -184,27 +175,20 @@ object RowStreamWriter:
     private var flushed                       = false
     private var warnedUnseen                  = false
 
-    private def escapeStr(s: String): String =
-      CellValue
-        .sanitizeTerminal(s)
-        .replace("\\", "\\\\")
-        .replace("|", "\\|")
-        .replace("\r\n", " ")
-        .replace("\n", " ")
-        .replace("\r", " ")
-
-    private def cell(v: CellValue): String = escapeStr(v.display)
+    private def cell(v: CellValue): String = MarkdownFormatter.escapeCell(v.display)
 
     private def renderRow(row: Map[String, CellValue]): String =
-      "| " + projectRow(row, nameToIndex, columns.length).iterator
+      "| " + OutputFormatter
+        .projectRow(row, nameToIndex, columns.length)
+        .iterator
         .map(v => cell(if v == null then CellValue.Null else v))
         .mkString(" | ") + " |"
 
     private def flushSample(): Unit =
       columns = discoverColumns(sample)
       columnsSet = columns.toSet
-      nameToIndex = indexColumns(columns)
-      out.println("| " + columns.map(escapeStr).mkString(" | ") + " |")
+      nameToIndex = OutputFormatter.indexColumns(columns)
+      out.println("| " + columns.map(MarkdownFormatter.escapeCell).mkString(" | ") + " |")
       out.println("| " + columns.map(_ => "---").mkString(" | ") + " |")
       sample.foreach(r => out.println(renderRow(r)))
       flushed = true

@@ -8,6 +8,7 @@ import io.github.yusukensanta.parqueteer.core.models.{
 }
 
 class MarkdownFormatter extends OutputFormatter:
+  import MarkdownFormatter.escapeCell
 
   override def formatContent(
       content: FileContent,
@@ -66,7 +67,16 @@ class MarkdownFormatter extends OutputFormatter:
     metadata.compressionRatio.foreach(r => sb.append(f"- **Compression Ratio:** $r%.2f\n"))
     sb.toString
 
-  private def escapeCell(s: String): String =
+end MarkdownFormatter
+
+object MarkdownFormatter:
+
+  /**
+   * Makes a string safe inside a Markdown table cell: strips terminal control
+   * codes, escapes `\` and `|`, and flattens line breaks. Shared by the
+   * batch formatter and the streaming Markdown writer.
+   */
+  private[formatters] def escapeCell(s: String): String =
     CellValue
       .sanitizeTerminal(s)
       .replace("\\", "\\\\")

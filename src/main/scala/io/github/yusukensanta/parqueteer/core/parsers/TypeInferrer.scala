@@ -27,15 +27,13 @@ object TypeInferrer:
     if s.isEmpty then CellValue.Null
     else if s.equalsIgnoreCase("true") then CellValue.Bool(true)
     else if s.equalsIgnoreCase("false") then CellValue.Bool(false)
-    else if DatePattern.matcher(s).matches() then
-      Try(LocalDate.parse(s))
-        .map(CellValue.Date.apply)
-        .getOrElse(CellValue.Str(s))
-    else if TsPattern.matcher(s).matches() then
-      tryTimestamp(s)
-        .map(CellValue.Ts.apply)
-        .getOrElse(CellValue.Str(s))
-    else if DecimalPattern.matcher(s).matches() then
+    else
+      inferTemporal(s) match
+        case Some(temporal) => temporal
+        case None           => inferNumeric(s)
+
+  private def inferNumeric(s: String): CellValue =
+    if DecimalPattern.matcher(s).matches() then
       Try(new java.math.BigDecimal(s))
         .map(bd => CellValue.Dec(scala.math.BigDecimal(bd)))
         .getOrElse(CellValue.Str(s))
@@ -57,15 +55,19 @@ object TypeInferrer:
    * typed; only guess temporal types.
    */
   def inferJsonString(s: String): CellValue =
+    inferTemporal(s).getOrElse(CellValue.Str(s))
+
+  /**
+   * Date or timestamp for a string shaped like one. A string that matches a
+   * temporal pattern but doesn't parse (e.g. "2024-02-30") stays a Str rather
+   * than falling through to other types. None when it isn't temporal-shaped.
+   */
+  private def inferTemporal(s: String): Option[CellValue] =
     if DatePattern.matcher(s).matches() then
-      Try(LocalDate.parse(s))
-        .map(CellValue.Date.apply)
-        .getOrElse(CellValue.Str(s))
+      Some(Try(LocalDate.parse(s)).map(CellValue.Date.apply).getOrElse(CellValue.Str(s)))
     else if TsPattern.matcher(s).matches() then
-      tryTimestamp(s)
-        .map(CellValue.Ts.apply)
-        .getOrElse(CellValue.Str(s))
-    else CellValue.Str(s)
+      Some(tryTimestamp(s).map(CellValue.Ts.apply).getOrElse(CellValue.Str(s)))
+    else None
 
   private def tryTimestamp(s: String): Try[Instant] =
     Try(Instant.parse(s))
