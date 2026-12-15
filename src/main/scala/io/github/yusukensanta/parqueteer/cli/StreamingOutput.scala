@@ -2,14 +2,16 @@ package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.formatters.RowStreamWriter
-import io.github.yusukensanta.parqueteer.core.services.RowPipeline
-import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, FileExtension}
+import io.github.yusukensanta.parqueteer.core.services.{ParquetService, RowPipeline}
+import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import CommandSupport.*
 
 /** Drives RowStreamWriters: deferred begin/end lifecycle and safe local text output files. */
 private[cli] object StreamingOutput:
 
-  // Refuses a cloud URI output, refuses to silently truncate a pre-existing
+  // A cloud URI output goes through `service.writeTextOutput` (the parquet
+  // writer's FileSystem, which refuses an existing object and deletes a
+  // partial one). A local output: refuses to silently truncate a pre-existing
   // output file, then creates it and hands `doRead` a RowStreamWriter over
   // it. Deletes the just-created file if `doRead` — or the write itself —
   // fails. We already verified the file didn't pre-exist, so any file at
@@ -17,20 +19,14 @@ private[cli] object StreamingOutput:
   // failure. Shared by the single-file and multi-file parquet→text streaming
   // conversion paths, which differ only in how `doRead` drives the writer.
   private[cli] def withSafeTextOutput(
+      service: ParquetService,
       outputPath: String,
       outFormat: OutputFormat
   )(
       doRead: RowStreamWriter => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
     if StorageLocationParser.hasCloudScheme(outputPath) then
-      Left(
-        ParqueteerError.UnsupportedOperation(
-          outputPath,
-          s"Cloud URI output is not supported for text conversion (parquet → ${FileExtension
-              .of(outputPath)}). " +
-            "Convert to a local file first, then upload separately."
-        )
-      )
+      service.writeTextOutput(outputPath)(streamText(_, outFormat)(doRead))
     else
       checkOutputWritable(outputPath).flatMap { _ =>
         val outFilePath = java.nio.file.Paths.get(outputPath)
@@ -74,6 +70,19 @@ private[cli] object StreamingOutput:
             }
         end if
       }
+
+  // Runs `doRead` over a RowStreamWriter on `out` and flushes it, leaving
+  // `out` open: the caller closes (commits) it. PrintStream swallows write
+  // errors, so they are surfaced through checkError.
+  private def streamText(out: java.io.OutputStream, outFormat: OutputFormat)(
+      doRead: RowStreamWriter => Either[ParqueteerError, Long]
+  ): Either[ParqueteerError, Long] =
+    val ps     = new java.io.PrintStream(new java.io.BufferedOutputStream(out, 1 << 16))
+    val result = doRead(RowStreamWriter(outFormat, ps))
+    ps.flush()
+    if ps.checkError() && result.isRight then
+      Left(ParqueteerError.IOError(new java.io.IOException("Output stream write error")))
+    else result
 
   private[cli] def runWithDeferredBegin(
       writer: RowStreamWriter,

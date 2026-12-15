@@ -282,7 +282,7 @@ private[cli] object WriteCommands:
       outFormat: OutputFormat,
       conversionConfig: ConversionConfig
   ): Either[ParqueteerError, Unit] =
-    withSafeTextOutput(outputPath, outFormat) { writer =>
+    withSafeTextOutput(service, outputPath, outFormat) { writer =>
       runWithDeferredBegin(
         writer,
         service.streamRead(inputPath, ReadConfig(maxRows = conversionConfig.maxRows))
@@ -388,7 +388,7 @@ private[cli] object WriteCommands:
       fileParallelism: Int
   ): Either[ParqueteerError, Long] =
     service.checkSchemaCompatibility(inputPaths, schemaMode).flatMap { _ =>
-      withSafeTextOutput(outputPath, outFormat) { writer =>
+      withSafeTextOutput(service, outputPath, outFormat) { writer =>
         // Every closure shares one budget, so --limit applies to the
         // concatenated output, the same semantics ParquetService.streamAllFiles
         // uses for multi-file `read`.

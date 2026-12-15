@@ -56,6 +56,40 @@ private[services] class StreamWriteSupport(repository: ParquetRepository):
       case scala.util.Success(false) => Right(())
       case Failure(ex)               => Failure(ex).toParqueteerError
 
+  /**
+   * Opens a new output at `outputLocation` through the repository (the same
+   * FileSystem as parquet writes, so cloud URIs work) and hands its raw stream
+   * to `write`. Refuses an existing output before opening it, closes the
+   * stream to commit it, and deletes the partial output when `write` fails,
+   * throws, or the close (the upload, on an object store) fails.
+   */
+  def writeNewOutput(outputLocation: StorageLocation)(
+      write: java.io.OutputStream => Either[ParqueteerError, Long]
+  ): Either[ParqueteerError, Long] =
+    for
+      _      <- refuseExistingOutput(outputLocation)
+      stream <- repository.createOutputStream(outputLocation) match
+        case scala.util.Success(os)                        => Right(os)
+        case Failure(ex) if isOutputAlreadyExistsError(ex) =>
+          Left(ParqueteerError.OutputExists(outputLocation.path))
+        case Failure(ex) => Failure(ex).toParqueteerError
+      count <- writeAndCommit(outputLocation, stream, write)
+    yield count
+
+  private def writeAndCommit(
+      outputLocation: StorageLocation,
+      stream: java.io.OutputStream,
+      write: java.io.OutputStream => Either[ParqueteerError, Long]
+  ): Either[ParqueteerError, Long] =
+    val written   = Try(write(stream)).toParqueteerError.flatten
+    val committed = written.flatMap(n => Try(stream.close()).map(_ => n).toParqueteerError)
+    if committed.isLeft then
+      // Release the stream before deleting what it wrote; a second close
+      // after a failed one is harmless.
+      if written.isLeft then Try(stream.close())
+      deletePartialOutput(outputLocation)
+    committed
+
   // True when the writer never created the output file (pre-existence check),
   // so we must NOT delete a file this operation didn't write. The message
   // fallback covers writers that surface the refusal as a plain IOException
