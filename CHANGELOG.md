@@ -15,7 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes merged after v0.10.195.
 
+### Added
+- `write`/`convert` write JSON/NDJSON objects as STRUCT and arrays as LIST columns (standard 3-level layout), nested to any depth; `--schema` contracts, `convert` (parquet → parquet) and `merge` accept STRUCT/LIST columns (#639)
+
 ### Changed
+- JSON objects and arrays in input are no longer written as JSON text in a STRING column, unless a column mixes them with scalars (#639)
+- `read` returns STRUCT columns and LIST columns (standard and legacy layouts) as nested JSON objects and arrays instead of `null`, the first element or a `[a, b]` string; a repeated field nested in a group reads as an array of all its values, the same with or without `--parallel` (#639)
+- `read` without `--parallel` now decodes columns the way `--parallel` does: a FIXED_LEN_BYTE_ARRAY column other than DECIMAL (UUID, FLOAT16, hashes) is bytes instead of garbled text, and a MAP column is `null` (with a warning) instead of its internal `MapParquetRecord(...)` text (#639)
 - Config files may omit fields and whole sections (#629)
 
 ### Fixed

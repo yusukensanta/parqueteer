@@ -11,7 +11,9 @@ import com.github.mjakubowski84.parquet4s.{
 }
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileStatus, FileSystem, Path as HadoopPath}
-import org.apache.parquet.hadoop.ParquetFileReader
+import org.apache.parquet.hadoop.{ParquetFileReader, ParquetReader as HadoopParquetReader}
+import org.apache.parquet.hadoop.api.{InitContext, ReadSupport}
+import org.apache.parquet.hadoop.example.GroupReadSupport
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.metadata.{BlockMetaData, ColumnChunkMetaData}
 import org.apache.parquet.hadoop.util.{HadoopInputFile, HadoopStreams}
@@ -19,7 +21,7 @@ import org.apache.parquet.io.{InputFile, LocalInputFile, SeekableInputStream}
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.ParquetWriter as HParquetWriter
 import org.apache.parquet.example.data.Group
-import org.apache.parquet.schema.{GroupType, MessageType}
+import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.Type.Repetition
 import java.io.{FileNotFoundException, IOException}
 import java.nio.file.{Files, Paths}
@@ -146,20 +148,17 @@ class HadoopParquetRepository(
               recordFilter
             )
           else
-            val path4s    = Parquet4sPath(file.location.path)
-            val decodeRow = ParquetRecordDecoder.rowDecoderFor(fileSchema)
             Using.resource(
-              openParquetReader(path4s, hadoopConfig, config, fileSchema)
-            ) { reader =>
-              // Hold a reference to the underlying iterator so we can peek after
-              // the take — reader is a ParquetIterable (Iterable), not an Iterator.
-              val baseIter = reader.iterator
+              openRowSource(file, hadoopPath, hadoopConfig, config, fileSchema)
+            ) { source =>
+              // Hold a reference to the underlying iterator so we can peek after the take.
+              val baseIter = source.rows
               val taken    = applyMaxRows(
-                new IterableOnce[RowParquetRecord]:
-                  def iterator: Iterator[RowParquetRecord] = baseIter
+                new IterableOnce[Map[String, CellValue]]:
+                  def iterator: Iterator[Map[String, CellValue]] = baseIter
                 ,
                 config.maxRows
-              ).map(decodeRow).toList
+              ).toList
               // Peek one more row to determine if more matching rows exist beyond the limit.
               // Avoids false-positive isPartial when the filter matches exactly maxRows records.
               val peek =
@@ -191,17 +190,15 @@ class HadoopParquetRepository(
     withHadoopConfig(file.location) { hadoopConfig =>
       val cacheKey = new HadoopPath(file.location.path).toString
       val result   = Try {
-        val path4s     = Parquet4sPath(file.location.path)
         val hadoopPath = new HadoopPath(file.location.path)
         val fileSchema = getFooter(file.location, hadoopPath, hadoopConfig).schema
-        val decodeRow  = ParquetRecordDecoder.rowDecoderFor(fileSchema)
         Using.resource(
-          openParquetReader(path4s, hadoopConfig, config, fileSchema)
+          openRowSource(file, hadoopPath, hadoopConfig, config, fileSchema)
         ) { source =>
-          val iter  = applyMaxRows(source.iterator, config.maxRows)
+          val iter  = applyMaxRows(source.rows, config.maxRows)
           var count = 0L
-          iter.foreach { record =>
-            process(decodeRow(record))
+          iter.foreach { row =>
+            process(row)
             count += 1
           }
           count
@@ -211,31 +208,62 @@ class HadoopParquetRepository(
       result
     }
 
-  private def openParquetReader(
-      path4s: Parquet4sPath,
+  // Decoded rows of a sequential read, with the reader to close.
+  final private class RowSource(val rows: Iterator[Map[String, CellValue]], onClose: () => Unit)
+      extends AutoCloseable:
+    def close(): Unit = onClose()
+
+  // Opens a sequential read. parquet4s keeps only the last value of a
+  // repeated field nested in a record and skips some list layouts, so a
+  // schema with a nested repeated field is read with parquet-mr's Group API
+  // and decoded like the parallel reader (ParquetRecordDecoder.decodeGroup).
+  private def openRowSource(
+      file: ParquetFile,
+      hadoopPath: HadoopPath,
       hadoopConfig: Configuration,
       config: ReadConfig,
       fileSchema: MessageType
-  ): com.github.mjakubowski84.parquet4s.ParquetIterable[RowParquetRecord] =
-    val filter = config.filter
-      .map(parseFilter(_, fileSchema))
-      .getOrElse(Filter.noopFilter)
-    config.columns match
-      case Some(cols) if cols.nonEmpty =>
-        val schema = ParquetSchemaBuilder.projectSchema(fileSchema, cols)
-        ParquetReader
-          .projectedGeneric(schema)
-          .options(ParquetReader.Options(hadoopConf = hadoopConfig))
-          .filter(filter)
-          .read(path4s)
-      case _ =>
-        ParquetReader
-          .as[RowParquetRecord]
-          .options(ParquetReader.Options(hadoopConf = hadoopConfig))
-          .filter(filter)
-          .read(path4s)
-
-  end openParquetReader
+  ): RowSource =
+    val projected =
+      config.columns.filter(_.nonEmpty).map(ParquetSchemaBuilder.projectSchema(fileSchema, _))
+    val requested = projected.getOrElse(fileSchema)
+    if ParquetSchemaBuilder.needsGroupDecoding(requested) then
+      // The requested schema is passed as an object: its string form doesn't
+      // parse back for every column name (an empty one, say).
+      val readSupport = new GroupReadSupport:
+        override def init(context: InitContext): ReadSupport.ReadContext =
+          new ReadSupport.ReadContext(requested)
+      val builder = HadoopParquetReader.builder(readSupport, hadoopPath).withConf(hadoopConfig)
+      val reader  = config.filter
+        .fold(builder) { expr =>
+          builder.withFilter(
+            FilterCompatBridge.toFilterCompat(
+              parseFilter(expr, fileSchema),
+              ParquetReader.Options(hadoopConf = hadoopConfig)
+            )
+          )
+        }
+        .build()
+      val rows = Iterator
+        .continually(reader.read())
+        .takeWhile(_ != null)
+        .map(ParquetRecordDecoder.decodeGroup(_, requested))
+      RowSource(rows, () => reader.close())
+    else
+      val filter = config.filter
+        .map(parseFilter(_, fileSchema))
+        .getOrElse(Filter.noopFilter)
+      val options = ParquetReader.Options(hadoopConf = hadoopConfig)
+      val path4s  = Parquet4sPath(file.location.path)
+      val reader  = projected match
+        case Some(schema) =>
+          ParquetReader.projectedGeneric(schema).options(options).filter(filter).read(path4s)
+        case None =>
+          ParquetReader.as[RowParquetRecord].options(options).filter(filter).read(path4s)
+      val decodeRow = ParquetRecordDecoder.rowDecoderFor(fileSchema)
+      RowSource(reader.iterator.map(decodeRow), () => reader.close())
+    end if
+  end openRowSource
 
   private def parseFilter(expr: String, fileSchema: MessageType): Filter =
     import io.github.yusukensanta.parqueteer.core.filters.FilterParser
@@ -415,12 +443,26 @@ class HadoopParquetRepository(
   def inferSchemaFromRows(
       rows: Iterator[Map[String, CellValue]]
   ): Try[ParquetSchema] =
-    Try(
-      FooterReader.buildParquetSchema(
-        ParquetSchemaBuilder.inferSchemaFromRows(rows),
-        Nil
-      )
-    )
+    Try {
+      val inferred = ParquetSchemaBuilder.inferSchemaFromRows(rows)
+      // Flat columns as before; a nested column is one top-level column whose
+      // dataType is its STRUCT<...>/LIST<...> type, which buildMessageType
+      // turns back into the group (the leaf view would lose the nesting).
+      val leaves = FooterReader.buildParquetSchema(inferred, Nil)
+      leaves.copy(columns = inferred.getFields.asScala.toList.map { field =>
+        if field.isPrimitive then
+          leaves.columns.find(c => c.groups.isEmpty && c.name == field.getName).get
+        else
+          ColumnInfo(
+            name = field.getName,
+            dataType = ParquetSchemaBuilder.writableTypeOf(field).fold(NestedType.Group)(_.render),
+            isOptional = true,
+            maxDefinitionLevel = 1,
+            maxRepetitionLevel = 0,
+            compressionType = "UNKNOWN"
+          )
+      })
+    }
 
   def validateFile(
       file: ParquetFile,
@@ -503,7 +545,20 @@ class HadoopParquetRepository(
                 pf.getPrimitiveTypeName,
                 pf.getLogicalTypeAnnotation
               )
-            else groupTypeCanonical(field.asGroupType())
+            else
+              // STRUCT<...>/LIST<...> when parqueteer can write the group back
+              // (convert, merge); otherwise MAP<...>/GROUP<...>, which the
+              // writer rejects with a clear message.
+              ParquetSchemaBuilder
+                .writableTypeOf(field)
+                .fold {
+                  val prefix =
+                    if field.getLogicalTypeAnnotation
+                        .isInstanceOf[LogicalTypeAnnotation.MapLogicalTypeAnnotation]
+                    then NestedType.Map
+                    else NestedType.Group
+                  prefix + groupTypeCanonical(field.asGroupType()).stripPrefix(NestedType.Struct)
+                }(_.render)
           val optional =
             field.getRepetition == Repetition.OPTIONAL
           FieldSummary(field.getName, typeName, optional)

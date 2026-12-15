@@ -15,7 +15,13 @@ import com.github.mjakubowski84.parquet4s.{
   Value
 }
 import io.github.yusukensanta.parqueteer.core.models.CellValue
-import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType}
+import org.apache.parquet.schema.{
+  GroupType,
+  LogicalTypeAnnotation,
+  MessageType,
+  PrimitiveType,
+  Type
+}
 import java.time.temporal.ChronoUnit
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.column.page.PageReadStore
@@ -87,27 +93,24 @@ private[repositories] object ParquetRecordDecoder:
       .to(scala.collection.immutable.ListMap)
 
   /**
-   * Pre-compute which BINARY columns carry raw bytes (no string annotation).
+   * Pre-compute which columns carry raw bytes: BINARY without a text
+   * annotation, and FIXED_LEN_BYTE_ARRAY other than DECIMAL (UUID, FLOAT16,
+   * hashes), as decodePrimitiveAt reads them on the Group-API path.
    * Call once per file/schema and pass to convertRecordToMapWithSchema to
    * avoid rebuilding this Set for every row.
    */
   def rawBinaryFieldsFor(schema: MessageType): Set[String] =
     schema.getFields.asScala.collect {
-      case f
-          if f.isPrimitive &&
-            f.asPrimitiveType().getPrimitiveTypeName ==
-            PrimitiveTypeName.BINARY &&
-            !(Option(f.asPrimitiveType().getLogicalTypeAnnotation) match
-              case Some(
-                    _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation
-                  ) =>
-                true
-              case _ => false
-            ) =>
-        f.getName
+      case f if f.isPrimitive && isRawBytes(f.asPrimitiveType) => f.getName
     }.toSet
+
+  private def isRawBytes(pt: PrimitiveType): Boolean =
+    pt.getPrimitiveTypeName match
+      case PrimitiveTypeName.BINARY               => !isTextAnnotation(pt.getLogicalTypeAnnotation)
+      case PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY =>
+        !pt.getLogicalTypeAnnotation
+          .isInstanceOf[LogicalTypeAnnotation.DecimalLogicalTypeAnnotation]
+      case _ => false
 
   def int96FieldsFor(schema: MessageType): Set[String] =
     schema.getFields.asScala.collect {
@@ -147,12 +150,14 @@ private[repositories] object ParquetRecordDecoder:
   def convertRecordToMapWithSchema(
       record: RowParquetRecord,
       rawBinaryFields: Set[String],
-      int96Fields: Set[String] = Set.empty
+      int96Fields: Set[String] = Set.empty,
+      nestedFields: Map[String, GroupType] = Map.empty
   ): Map[String, CellValue] =
     record.iterator
       .map { case (key, value) =>
         val cell = value match
-          case list: ListParquetRecord =>
+          case _ if nestedFields.contains(key) => decodeNested(value, nestedFields(key))
+          case list: ListParquetRecord         =>
             val sz = list.size
             if sz > 1 && warnedVariants.add(s"ListParquetRecord.multivalue:$key")
             then
@@ -196,11 +201,83 @@ private[repositories] object ParquetRecordDecoder:
     val rawBinaryFields     = rawBinaryFieldsFor(schema)
     val int96Fields         = int96FieldsFor(schema)
     val temporalTransformer = buildTemporalTransformer(schema)
+    val nestedFields        = nestedFieldsFor(schema)
     record =>
       applyTemporalTransformer(
-        convertRecordToMapWithSchema(record, rawBinaryFields, int96Fields),
+        convertRecordToMapWithSchema(record, rawBinaryFields, int96Fields, nestedFields),
         temporalTransformer
       )
+
+  /**
+   * Top-level group fields. A STRUCT decodes to CellValue.Struct; any other
+   * group that reaches parquet4s (a MAP, a repeated group) decodes to Null
+   * with a warning, as decodeGroup does. A schema with a LIST or other nested
+   * repeated field is read through decodeGroup instead (see
+   * ParquetSchemaBuilder.needsGroupDecoding).
+   */
+  private def nestedFieldsFor(schema: MessageType): Map[String, GroupType] =
+    schema.getFields.asScala.collect {
+      case f if !f.isPrimitive => f.getName -> f.asGroupType
+    }.toMap
+
+  private def isListGroup(g: GroupType): Boolean = ParquetSchemaBuilder.isListGroup(g)
+
+  /** Decodes a primitive parquet4s value with its column's logical type. */
+  private def decodePrimitive(value: Value, pt: PrimitiveType): CellValue =
+    (pt.getPrimitiveTypeName, value) match
+      case (PrimitiveTypeName.INT96, BinaryValue(bin)) => decodeInt96Binary(bin.getBytes)
+      // Same rule as rawBinaryFieldsFor for top-level columns.
+      case (_, BinaryValue(bin)) if isRawBytes(pt) =>
+        CellValue.Bytes(scala.collection.immutable.ArraySeq.unsafeWrapArray(bin.getBytes))
+      case _ =>
+        val cell = decodeValue(value)
+        temporalTransformerFor(pt).fold(cell)(_(cell))
+
+  private def isTextAnnotation(annotation: LogicalTypeAnnotation): Boolean =
+    annotation match
+      case _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
+          _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
+          _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation =>
+        true
+      case _ => false
+
+  /**
+   * Decodes a parquet4s value of a STRUCT field (to any depth) into
+   * CellValue.Struct, decoding leaves by their logical type like top-level
+   * columns. A schema with a repeated field inside a group (a LIST, or a
+   * repeated field in a record) is read through decodeGroup instead (see
+   * ParquetSchemaBuilder.needsGroupDecoding), so here a group of another kind
+   * (a MAP) decodes to Null with a one-time warning.
+   */
+  private[repositories] def decodeNested(value: Value, fieldType: Type): CellValue =
+    value match
+      case NullValue                  => CellValue.Null
+      case _ if fieldType.isPrimitive => decodePrimitive(value, fieldType.asPrimitiveType)
+      case record: RowParquetRecord if ParquetSchemaBuilder.isPlainStruct(fieldType.asGroupType) =>
+        val byName = record.iterator.toMap
+        CellValue.Struct(
+          scala.collection.immutable.VectorMap.from(
+            fieldType.asGroupType.getFields.asScala.map { f =>
+              f.getName -> byName.get(f.getName).fold[CellValue](CellValue.Null)(decodeNested(_, f))
+            }
+          )
+        )
+      case _ =>
+        warnUndecodable(fieldType.getName)
+        CellValue.Null
+
+  private def warnUndecodable(name: String): Unit =
+    if warnedVariants.add(s"nested:$name") then logger.warn(undecodableMessage(name))
+
+  // The column name comes from the file's footer: sanitized before it reaches a terminal.
+  private[repositories] def undecodableMessage(name: String): String =
+    s"Column '${CellValue.sanitizeInline(name)}' is a nested group type parqueteer can't decode " +
+      "(a MAP, or a non-standard LIST layout) — emitting Null."
+
+  // As undecodableMessage; the cause can quote footer strings too.
+  private[repositories] def groupLayoutMessage(name: String, cause: String): String =
+    s"Column '${CellValue.sanitizeInline(name)}' has a group layout parqueteer can't decode — " +
+      s"emitting Null. Cause: ${CellValue.sanitizeInline(String.valueOf(cause))}"
 
   /**
    * Pre-compute a per-column transformer from the schema. Call once per file
@@ -212,51 +289,35 @@ private[repositories] object ParquetRecordDecoder:
   ): Map[String, CellValue => CellValue] =
     schema.getFields.asScala
       .filter(_.isPrimitive)
-      .flatMap { field =>
-        val pt   = field.asPrimitiveType()
-        val name = field.getName
-        Option(pt.getLogicalTypeAnnotation) match
-          case Some(_: LogicalTypeAnnotation.DateLogicalTypeAnnotation) =>
-            Some(
-              name -> ((v: CellValue) =>
-                v match
-                  case CellValue.I32(i) =>
-                    CellValue.Date(java.time.LocalDate.ofEpochDay(i.toLong))
-                  case other => other
-              )
-            )
-          case Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-              if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MILLIS =>
-            Some(
-              name -> ((v: CellValue) =>
-                v match
-                  case CellValue.I64(l) =>
-                    CellValue.Ts(java.time.Instant.ofEpochMilli(l))
-                  case other => other
-              )
-            )
-          case Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-              if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MICROS =>
-            Some(
-              name -> ((v: CellValue) =>
-                v match
-                  case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.MICROS)
-                  case other            => other
-              )
-            )
-          case Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-              if ts.getUnit == LogicalTypeAnnotation.TimeUnit.NANOS =>
-            Some(
-              name -> ((v: CellValue) =>
-                v match
-                  case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.NANOS)
-                  case other            => other
-              )
-            )
-          case _ => None
-        end match
-      }
+      .flatMap(field => temporalTransformerFor(field.asPrimitiveType()).map(field.getName -> _))
       .toMap
+
+  private def temporalTransformerFor(pt: PrimitiveType): Option[CellValue => CellValue] =
+    Option(pt.getLogicalTypeAnnotation).flatMap {
+      case _: LogicalTypeAnnotation.DateLogicalTypeAnnotation =>
+        Some {
+          case CellValue.I32(i) => CellValue.Date(java.time.LocalDate.ofEpochDay(i.toLong))
+          case other            => other
+        }
+      case ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation =>
+        ts.getUnit match
+          case LogicalTypeAnnotation.TimeUnit.MILLIS =>
+            Some {
+              case CellValue.I64(l) => CellValue.Ts(java.time.Instant.ofEpochMilli(l))
+              case other            => other
+            }
+          case LogicalTypeAnnotation.TimeUnit.MICROS =>
+            Some {
+              case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.MICROS)
+              case other            => other
+            }
+          case LogicalTypeAnnotation.TimeUnit.NANOS =>
+            Some {
+              case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.NANOS)
+              case other            => other
+            }
+      case _ => None
+    }
 
   def applyTemporalTransformer(
       row: Map[String, CellValue],
@@ -285,33 +346,169 @@ private[repositories] object ParquetRecordDecoder:
       i += 1
     result.result()
 
-  // Standard Parquet LIST layout: outer group (LIST) → repeated group (list) → element.
-  // Extracts all elements and returns CellValue.Str("[e1, e2, ...]").
-  private def decodeListField(
-      group: Group,
-      fieldIndex: Int,
-      listGroupType: GroupType
-  ): CellValue =
-    val outerGroup   = group.getGroup(fieldIndex, 0)
-    val elementCount = outerGroup.getFieldRepetitionCount(0)
-    if elementCount == 0 then CellValue.Str("[]")
+  /**
+   * Decodes value `r` of field `i` of a Group-API record by its schema type:
+   * primitives by their logical type, STRUCT and standard LIST groups (to any
+   * depth) into CellValue.Struct / CellValue.Arr. Matches decodeNested, the
+   * parquet4s path, so sequential and parallel reads agree.
+   */
+  private def decodeGroupField(group: Group, i: Int, r: Int, fieldType: Type): CellValue =
+    if fieldType.isPrimitive then decodePrimitiveAt(group, i, r, fieldType.asPrimitiveType)
     else
-      val repeatedType = listGroupType.getType(0).asGroupType()
-      val elemType     = repeatedType.getType(0)
-      val name         = listGroupType.getName
-      if !elemType.isPrimitive && warnedVariants.add(s"list-nested-element:$name") then
-        logger.warn(
-          s"Column '$name' is a LIST of a non-primitive type (STRUCT/MAP/LIST) — " +
-            "emitting Null for every element. Nested list elements are readable but " +
-            "not round-trippable: convert and merge will reject files containing them."
+      val groupType = fieldType.asGroupType
+      val inner     = group.getGroup(i, r)
+      ParquetSchemaBuilder.listElement(groupType) match
+        case Some(elementType) if isListGroup(groupType) =>
+          val count = inner.getFieldRepetitionCount(0)
+          if elementType eq groupType.getType(0) then
+            // Legacy list: each value of the repeated field is one element.
+            CellValue.Arr(
+              Vector.tabulate(count)(j => decodeRepeatedValue(inner, 0, j, elementType))
+            )
+          else
+            CellValue.Arr(Vector.tabulate(count) { j =>
+              val wrapper = inner.getGroup(0, j)
+              if wrapper.getFieldRepetitionCount(0) == 0 then CellValue.Null
+              else decodeGroupField(wrapper, 0, 0, elementType)
+            })
+        case _ if ParquetSchemaBuilder.isPlainStruct(groupType) => decodeStruct(inner, groupType)
+        case _                                                  =>
+          warnUndecodable(groupType.getName)
+          CellValue.Null
+      end match
+
+  // Value `r` of a repeated field: a legacy list's element or a repeated
+  // field in a record. A primitive, a list, or a struct.
+  private def decodeRepeatedValue(group: Group, i: Int, r: Int, elementType: Type): CellValue =
+    if elementType.isPrimitive then decodePrimitiveAt(group, i, r, elementType.asPrimitiveType)
+    else if isListGroup(elementType.asGroupType) then decodeGroupField(group, i, r, elementType)
+    else decodeStruct(group.getGroup(i, r), elementType.asGroupType)
+
+  // A record's fields; a repeated field (outside a LIST) is a list of its
+  // values, as pyarrow reads it.
+  private def decodeStruct(inner: Group, groupType: GroupType): CellValue =
+    CellValue.Struct(
+      scala.collection.immutable.VectorMap.from(
+        groupType.getFields.asScala.zipWithIndex.map { (f, k) =>
+          val count = inner.getFieldRepetitionCount(k)
+          f.getName -> (
+            if f.isRepetition(Type.Repetition.REPEATED) then
+              CellValue.Arr(Vector.tabulate(count)(j => decodeRepeatedValue(inner, k, j, f)))
+            else if count == 0 then CellValue.Null
+            else decodeGroupField(inner, k, 0, f)
+          )
+        }
+      )
+    )
+
+  private def decodePrimitiveAt(group: Group, i: Int, r: Int, fieldType: PrimitiveType): CellValue =
+    val logicalType = Option(fieldType.getLogicalTypeAnnotation)
+    (fieldType.getPrimitiveTypeName, logicalType) match
+      case (
+            PrimitiveTypeName.INT32,
+            Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
+          ) =>
+        CellValue.Dec(
+          scala.math.BigDecimal(
+            new java.math.BigDecimal(
+              java.math.BigInteger.valueOf(group.getInteger(i, r).toLong),
+              dec.getScale
+            )
+          )
         )
-      val elements = (0 until elementCount).map { j =>
-        val wrapper = outerGroup.getGroup(0, j)
-        if wrapper.getFieldRepetitionCount(0) > 0 && elemType.isPrimitive then
-          wrapper.getValueToString(0, 0)
-        else "null"
-      }
-      CellValue.Str(elements.mkString("[", ", ", "]"))
+      case (
+            PrimitiveTypeName.INT64,
+            Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
+          ) =>
+        CellValue.Dec(
+          scala.math.BigDecimal(
+            new java.math.BigDecimal(
+              java.math.BigInteger.valueOf(group.getLong(i, r)),
+              dec.getScale
+            )
+          )
+        )
+      case (
+            PrimitiveTypeName.INT32,
+            Some(_: LogicalTypeAnnotation.DateLogicalTypeAnnotation)
+          ) =>
+        CellValue.Date(
+          java.time.LocalDate.ofEpochDay(group.getInteger(i, r).toLong)
+        )
+      case (
+            PrimitiveTypeName.INT64,
+            Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
+          ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MILLIS =>
+        CellValue.Ts(java.time.Instant.ofEpochMilli(group.getLong(i, r)))
+      case (
+            PrimitiveTypeName.INT64,
+            Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
+          ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MICROS =>
+        epochPlusSafe(group.getLong(i, r), ChronoUnit.MICROS)
+      case (
+            PrimitiveTypeName.INT64,
+            Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
+          ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.NANOS =>
+        epochPlusSafe(group.getLong(i, r), ChronoUnit.NANOS)
+      case (PrimitiveTypeName.INT32, _) =>
+        CellValue.I32(group.getInteger(i, r))
+      case (PrimitiveTypeName.INT64, _) =>
+        CellValue.I64(group.getLong(i, r))
+      case (PrimitiveTypeName.FLOAT, _) =>
+        CellValue.F32(group.getFloat(i, r))
+      case (PrimitiveTypeName.DOUBLE, _) =>
+        CellValue.F64(group.getDouble(i, r))
+      case (PrimitiveTypeName.BOOLEAN, _) =>
+        CellValue.Bool(group.getBoolean(i, r))
+      case (
+            PrimitiveTypeName.BINARY,
+            Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
+          ) =>
+        CellValue.Dec(
+          scala.math.BigDecimal(
+            new java.math.BigDecimal(
+              new java.math.BigInteger(group.getBinary(i, r).getBytes),
+              dec.getScale
+            )
+          )
+        )
+      case (
+            PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY,
+            Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
+          ) =>
+        CellValue.Dec(
+          scala.math.BigDecimal(
+            new java.math.BigDecimal(
+              new java.math.BigInteger(group.getBinary(i, r).getBytes),
+              dec.getScale
+            )
+          )
+        )
+      // Only STRING/ENUM/JSON-annotated BINARY is valid UTF-8 text; raw BINARY
+      // must be returned as Bytes to avoid corrupting non-UTF-8 data on round-trip.
+      case (
+            PrimitiveTypeName.BINARY,
+            Some(
+              _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
+              _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
+              _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation
+            )
+          ) =>
+        CellValue.Str(group.getBinary(i, r).toStringUsingUTF8)
+      case (PrimitiveTypeName.BINARY, _) =>
+        CellValue.Bytes(
+          scala.collection.immutable.ArraySeq.unsafeWrapArray(group.getBinary(i, r).getBytes)
+        )
+      case (PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY, _) =>
+        CellValue.Bytes(
+          scala.collection.immutable.ArraySeq.unsafeWrapArray(group.getBinary(i, r).getBytes)
+        )
+      case (PrimitiveTypeName.INT96, _) =>
+        decodeInt96Binary(group.getInt96(i, r).getBytes)
+      case _ => CellValue.Str(group.getValueToString(i, r))
+    end match
+
+  end decodePrimitiveAt
 
   def decodeGroup(
       group: Group,
@@ -321,152 +518,26 @@ private[repositories] object ParquetRecordDecoder:
       scala.collection.immutable.ListMap.newBuilder[String, CellValue]
     var i = 0
     while i < schema.getFieldCount do
-      if group.getFieldRepetitionCount(i) > 0 && !schema.getType(i).isPrimitive
-      then
-        val name      = schema.getType(i).getName
-        val groupType = schema.getType(i).asGroupType()
-        Option(groupType.getLogicalTypeAnnotation) match
-          case Some(_: LogicalTypeAnnotation.ListLogicalTypeAnnotation) =>
-            val listVal =
-              try decodeListField(group, i, groupType)
-              catch
-                case ex: Exception =>
-                  if warnedVariants.add(s"list-layout:$name") then
-                    logger.warn(
-                      s"Column '$name' has a non-standard LIST layout — emitting Null. Cause: ${ex.getMessage}"
-                    )
-                  CellValue.Null
-            builder += name -> listVal
-          case _ =>
-            if warnedVariants.add(s"nested:$name") then
-              logger.warn(
-                s"Column '$name' is a nested group type (STRUCT/MAP) — emitting Null. " +
-                  "Nested columns are readable but not round-trippable: convert and merge will " +
-                  "reject files containing nested columns."
-              )
-            builder += name -> CellValue.Null
-      else if group.getFieldRepetitionCount(i) == 0 && schema.getType(i).isPrimitive
-      then builder += schema.getType(i).getName -> CellValue.Null
-      else if schema.getType(i).isPrimitive then
-        val name     = schema.getType(i).getName
-        val repCount = group.getFieldRepetitionCount(i)
-        if repCount > 1 && warnedVariants.add(s"repeated:$name") then
-          logger.warn(
-            s"Column '$name' has $repCount repeated values — only the first is returned. " +
-              "Repeated primitive fields are not yet fully supported."
-          )
-        val fieldType        = schema.getType(i).asPrimitiveType()
-        val logicalType      = Option(fieldType.getLogicalTypeAnnotation)
-        val value: CellValue =
-          (fieldType.getPrimitiveTypeName, logicalType) match
-            case (
-                  PrimitiveTypeName.INT32,
-                  Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
-                ) =>
-              CellValue.Dec(
-                scala.math.BigDecimal(
-                  new java.math.BigDecimal(
-                    java.math.BigInteger.valueOf(group.getInteger(i, 0).toLong),
-                    dec.getScale
-                  )
-                )
-              )
-            case (
-                  PrimitiveTypeName.INT64,
-                  Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
-                ) =>
-              CellValue.Dec(
-                scala.math.BigDecimal(
-                  new java.math.BigDecimal(
-                    java.math.BigInteger.valueOf(group.getLong(i, 0)),
-                    dec.getScale
-                  )
-                )
-              )
-            case (
-                  PrimitiveTypeName.INT32,
-                  Some(_: LogicalTypeAnnotation.DateLogicalTypeAnnotation)
-                ) =>
-              CellValue.Date(
-                java.time.LocalDate.ofEpochDay(group.getInteger(i, 0).toLong)
-              )
-            case (
-                  PrimitiveTypeName.INT64,
-                  Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-                ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MILLIS =>
-              CellValue.Ts(java.time.Instant.ofEpochMilli(group.getLong(i, 0)))
-            case (
-                  PrimitiveTypeName.INT64,
-                  Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-                ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.MICROS =>
-              epochPlusSafe(group.getLong(i, 0), ChronoUnit.MICROS)
-            case (
-                  PrimitiveTypeName.INT64,
-                  Some(ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation)
-                ) if ts.getUnit == LogicalTypeAnnotation.TimeUnit.NANOS =>
-              epochPlusSafe(group.getLong(i, 0), ChronoUnit.NANOS)
-            case (PrimitiveTypeName.INT32, _) =>
-              CellValue.I32(group.getInteger(i, 0))
-            case (PrimitiveTypeName.INT64, _) =>
-              CellValue.I64(group.getLong(i, 0))
-            case (PrimitiveTypeName.FLOAT, _) =>
-              CellValue.F32(group.getFloat(i, 0))
-            case (PrimitiveTypeName.DOUBLE, _) =>
-              CellValue.F64(group.getDouble(i, 0))
-            case (PrimitiveTypeName.BOOLEAN, _) =>
-              CellValue.Bool(group.getBoolean(i, 0))
-            case (
-                  PrimitiveTypeName.BINARY,
-                  Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
-                ) =>
-              CellValue.Dec(
-                scala.math.BigDecimal(
-                  new java.math.BigDecimal(
-                    new java.math.BigInteger(group.getBinary(i, 0).getBytes),
-                    dec.getScale
-                  )
-                )
-              )
-            case (
-                  PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY,
-                  Some(dec: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation)
-                ) =>
-              CellValue.Dec(
-                scala.math.BigDecimal(
-                  new java.math.BigDecimal(
-                    new java.math.BigInteger(group.getBinary(i, 0).getBytes),
-                    dec.getScale
-                  )
-                )
-              )
-            // Only STRING/ENUM/JSON-annotated BINARY is valid UTF-8 text; raw BINARY
-            // must be returned as Bytes to avoid corrupting non-UTF-8 data on round-trip.
-            case (
-                  PrimitiveTypeName.BINARY,
-                  Some(
-                    _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
-                    _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation
-                  )
-                ) =>
-              CellValue.Str(group.getBinary(i, 0).toStringUsingUTF8)
-            case (PrimitiveTypeName.BINARY, _) =>
-              CellValue.Bytes(
-                scala.collection.immutable.ArraySeq.unsafeWrapArray(group.getBinary(i, 0).getBytes)
-              )
-            case (PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY, _) =>
-              CellValue.Bytes(
-                scala.collection.immutable.ArraySeq.unsafeWrapArray(group.getBinary(i, 0).getBytes)
-              )
-            case (PrimitiveTypeName.INT96, _) =>
-              decodeInt96Binary(group.getInt96(i, 0).getBytes)
-            case _ => CellValue.Str(group.getValueToString(i, 0))
-        builder += name -> value
-      else
-        // repCount == 0 && !isPrimitive: null/absent nested field.
-        // Emit Null so the key is always present, matching the sequential path.
-        builder += schema.getType(i).getName -> CellValue.Null
-      end if
+      val fieldType = schema.getType(i)
+      val name      = fieldType.getName
+      val repCount  = group.getFieldRepetitionCount(i)
+      val value     =
+        if repCount == 0 then CellValue.Null
+        else if fieldType.isPrimitive then
+          if repCount > 1 && warnedVariants.add(s"repeated:$name") then
+            logger.warn(
+              s"Column '$name' has $repCount repeated values — only the first is returned. " +
+                "Repeated primitive fields are not yet fully supported."
+            )
+          decodePrimitiveAt(group, i, 0, fieldType.asPrimitiveType)
+        else
+          try decodeGroupField(group, i, 0, fieldType)
+          catch
+            case ex: Exception =>
+              if warnedVariants.add(s"group-layout:$name") then
+                logger.warn(groupLayoutMessage(name, ex.getMessage))
+              CellValue.Null
+      builder += name -> value
       i += 1
     end while
     builder.result()

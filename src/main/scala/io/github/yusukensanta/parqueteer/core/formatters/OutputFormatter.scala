@@ -20,7 +20,11 @@ trait OutputFormatter:
       val s = scala.collection.mutable.LinkedHashSet.empty[String]
       rows.foreach(_.keysIterator.foreach(s += _))
       s
-    schema.map(_.columns.map(_.name).filter(seen)).getOrElse(seen.toList)
+    // A nested column is listed in the schema as its leaves (address.city);
+    // rows carry it once, under its top-level name (address).
+    schema
+      .map(_.columns.map(c => c.groups.headOption.fold(c.name)(_.name)).distinct.filter(seen))
+      .getOrElse(seen.toList)
 
 object OutputFormatter:
   import io.github.yusukensanta.parqueteer.core.models.OutputFormat

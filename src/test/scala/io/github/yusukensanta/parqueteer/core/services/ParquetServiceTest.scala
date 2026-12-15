@@ -1010,12 +1010,12 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
       .dataType shouldBe "STRING"
   }
 
-  it should "reject merge when files contain STRUCT columns" in {
+  it should "reject merge when files contain MAP columns" in {
     val repo = new FakeParquetRepository(
       schemaFieldsResult = Success(
         List(
           FieldSummary("id", "INT64", isOptional = false),
-          FieldSummary("nested", "STRUCT<a:INT32,b:INT32>", isOptional = true)
+          FieldSummary("nested", "MAP<key_value:STRUCT<key:BINARY,value:INT32>>", isOptional = true)
         )
       )
     )
@@ -1028,7 +1028,7 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
     )
     result.isLeft shouldBe true
     result.swap.getOrElse(fail("expected Left")).userMessage should include("nested")
-    result.swap.getOrElse(fail("expected Left")).userMessage should include("STRUCT")
+    result.swap.getOrElse(fail("expected Left")).userMessage should include("MAP")
   }
 
   // ── mergeFiles compression propagation ───────────────────────────────────

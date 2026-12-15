@@ -72,16 +72,30 @@ class DataFileReaderTest extends AnyFlatSpec with Matchers:
     result shouldBe a[CellValue.Dec]
   }
 
-  it should "convert JSON object to Str" in {
-    val j      = Json.obj("key" -> Json.fromString("value"))
-    val result = DataFileReader.coerceJsonValue(j)
-    result shouldBe a[CellValue.Str]
+  it should "convert a JSON object to Struct, keeping key order" in {
+    val j = Json.obj("b" -> Json.fromString("value"), "a" -> Json.Null)
+    DataFileReader.coerceJsonValue(j) shouldBe CellValue.Struct(
+      scala.collection.immutable.VectorMap("b" -> CellValue.Str("value"), "a" -> CellValue.Null)
+    )
   }
 
-  it should "convert JSON array to Str" in {
-    val j      = Json.arr(Json.fromInt(1), Json.fromInt(2))
-    val result = DataFileReader.coerceJsonValue(j)
-    result shouldBe a[CellValue.Str]
+  it should "convert a JSON array to Arr, coercing each element" in {
+    val j = Json.arr(Json.fromInt(1), Json.Null, Json.arr(Json.fromString("2024-01-15")))
+    DataFileReader.coerceJsonValue(j) shouldBe CellValue.Arr(
+      Vector(
+        CellValue.I64(1L),
+        CellValue.Null,
+        CellValue.Arr(Vector(CellValue.Date(java.time.LocalDate.parse("2024-01-15"))))
+      )
+    )
+  }
+
+  it should "reject objects/arrays nested deeper than MaxNestingDepth" in {
+    val ok   = (1 to DataFileReader.MaxNestingDepth).foldLeft(Json.Null)((j, _) => Json.arr(j))
+    val deep = Json.arr(ok)
+    noException should be thrownBy DataFileReader.coerceJsonValue(ok)
+    the[IllegalArgumentException] thrownBy DataFileReader.coerceJsonValue(deep) should have message
+      s"JSON objects/arrays are nested more than ${DataFileReader.MaxNestingDepth} levels deep"
   }
 
   it should "infer date strings via TypeInferrer" in {

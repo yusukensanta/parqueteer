@@ -613,7 +613,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
 
   // ── decodeGroup: LIST fields ──────────────────────────────────────────────
 
-  it should "decode a LIST<STRING> field as a bracketed string" in {
+  it should "decode a LIST<STRING> field as an Arr" in {
     val schema = MessageTypeParser.parseMessageType(
       """message root {
         |  optional group tags (LIST) {
@@ -628,10 +628,10 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     listContainer.addGroup("list").append("element", Binary.fromString("hello"))
     listContainer.addGroup("list").append("element", Binary.fromString("world"))
     val result = ParquetRecordDecoder.decodeGroup(group, schema)
-    result("tags") shouldBe CellValue.Str("[hello, world]")
+    result("tags") shouldBe CellValue.Arr(Vector(CellValue.Str("hello"), CellValue.Str("world")))
   }
 
-  it should "decode an empty LIST field as []" in {
+  it should "decode an empty LIST field as an empty Arr" in {
     val schema = MessageTypeParser.parseMessageType(
       """message root {
         |  optional group tags (LIST) {
@@ -644,10 +644,10 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema).newGroup()
     group.addGroup("tags") // outer list present but no elements
     val result = ParquetRecordDecoder.decodeGroup(group, schema)
-    result("tags") shouldBe CellValue.Str("[]")
+    result("tags") shouldBe CellValue.Arr(Vector.empty)
   }
 
-  it should "decode a LIST<INT32> field as a bracketed string" in {
+  it should "decode a LIST<INT32> field as an Arr, keeping a null element in place" in {
     val schema = MessageTypeParser.parseMessageType(
       """message root {
         |  optional group nums (LIST) {
@@ -660,13 +660,15 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group         = new SimpleGroupFactory(schema).newGroup()
     val listContainer = group.addGroup("nums")
     listContainer.addGroup("list").append("element", 1)
-    listContainer.addGroup("list").append("element", 2)
+    listContainer.addGroup("list")
     listContainer.addGroup("list").append("element", 3)
     val result = ParquetRecordDecoder.decodeGroup(group, schema)
-    result("nums") shouldBe CellValue.Str("[1, 2, 3]")
+    result("nums") shouldBe CellValue.Arr(
+      Vector(CellValue.I32(1), CellValue.Null, CellValue.I32(3))
+    )
   }
 
-  it should "decode a LIST<STRUCT> field as Null placeholders per element (with a one-time warning)" in {
+  it should "decode a LIST<STRUCT> field as an Arr of Structs" in {
     val schema = MessageTypeParser.parseMessageType(
       """message root {
         |  optional group items (LIST) {
@@ -684,11 +686,45 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     elem1.append("name", Binary.fromString("a"))
     val elem2 = listContainer.addGroup("list").addGroup("element")
     elem2.append("name", Binary.fromString("b"))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
-    // Element data isn't round-trippable yet, but this must stay a visible
-    // per-element placeholder (not a silently-dropped/empty list) so callers
-    // can tell real data was present and lost.
-    result("items") shouldBe CellValue.Str("[null, null]")
+    val result             = ParquetRecordDecoder.decodeGroup(group, schema)
+    def item(name: String) =
+      CellValue.Struct(scala.collection.immutable.VectorMap("name" -> CellValue.Str(name)))
+    result("items") shouldBe CellValue.Arr(Vector(item("a"), item("b")))
+  }
+
+  it should "decode a STRUCT field as a Struct, with absent fields as Null" in {
+    val schema = MessageTypeParser.parseMessageType(
+      """message root {
+        |  optional group address {
+        |    optional binary city (STRING);
+        |    optional int32 day (DATE);
+        |  }
+        |}""".stripMargin
+    )
+    val group = new SimpleGroupFactory(schema).newGroup()
+    group.addGroup("address").append("day", 1)
+    ParquetRecordDecoder.decodeGroup(group, schema)("address") shouldBe CellValue.Struct(
+      scala.collection.immutable.VectorMap(
+        "city" -> CellValue.Null,
+        "day"  -> CellValue.Date(java.time.LocalDate.ofEpochDay(1))
+      )
+    )
+  }
+
+  it should "still decode a MAP field as Null" in {
+    val schema = MessageTypeParser.parseMessageType(
+      """message root {
+        |  optional group attrs (MAP) {
+        |    repeated group key_value {
+        |      required binary key (STRING);
+        |      optional int32 value;
+        |    }
+        |  }
+        |}""".stripMargin
+    )
+    val group = new SimpleGroupFactory(schema).newGroup()
+    group.addGroup("attrs").addGroup("key_value").append("key", "k").append("value", 1)
+    ParquetRecordDecoder.decodeGroup(group, schema)("attrs") shouldBe CellValue.Null
   }
 
   // ── INT96 decoding (shared helper + schema detection) ─────────────────────
@@ -853,5 +889,63 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     result("id") shouldBe CellValue.I64(1L)
     result("flags") shouldBe CellValue.I32(10)
+  }
+  // ── footer strings in warnings (CLAUDE.md rule 6) ─────────────────────────
+
+  "ParquetRecordDecoder warnings" should "sanitize a footer column name and cause before they reach a terminal" in {
+    val hostile = "m\u001b]0;pwned\u0007\u001b[2J\nx"
+    val schema  = org.apache.parquet.schema.Types
+      .buildMessage()
+      .required(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.INT64)
+      .named("id")
+      .optionalGroup()
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.mapType())
+      .repeatedGroup()
+      .required(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY)
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.stringType())
+      .named("key")
+      .optional(org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.BINARY)
+      .as(org.apache.parquet.schema.LogicalTypeAnnotation.stringType())
+      .named("value")
+      .named("key_value")
+      .named(hostile)
+      .named("m")
+    val f = java.nio.file.Files.createTempFile("parqueteer_hostile_map_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val writer = org.apache.parquet.hadoop.example.ExampleParquetWriter
+      .builder(new org.apache.hadoop.fs.Path(f.getAbsolutePath))
+      .withType(schema)
+      .build()
+    try
+      val g = new SimpleGroupFactory(schema).newGroup().append("id", 1L)
+      g.addGroup(hostile).addGroup("key_value").append("key", "k").append("value", "v")
+      writer.write(g)
+    finally writer.close()
+    val name = schema.getType(1).getName
+    name shouldBe hostile
+    // Both decoders reach the warning for this column, and read it as Null.
+    val repo = new HadoopParquetRepository()
+    List(1, 4).foreach { parallelism =>
+      repo
+        .readContent(
+          io.github.yusukensanta.parqueteer.core.models.ParquetFile(
+            io.github.yusukensanta.parqueteer.core.models.LocalPath(f.getAbsolutePath)
+          ),
+          io.github.yusukensanta.parqueteer.core.models.ReadConfig(parallelism = parallelism)
+        )
+        .get
+        .rows
+        .head(name) shouldBe CellValue.Null
+    }
+    val messages = List(
+      ParquetRecordDecoder.undecodableMessage(name),
+      ParquetRecordDecoder.groupLayoutMessage(name, s"bad group $hostile"),
+      ParquetRecordDecoder.groupLayoutMessage(name, null)
+    )
+    messages.foreach { message =>
+      message.exists(c => Character.isISOControl(c)) shouldBe false
+      message should include("pwned")
+    }
   }
 end ParquetRecordDecoderTest
