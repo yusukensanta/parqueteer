@@ -303,4 +303,51 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
     val explicit = "/explicit/config.yaml"
     manager.resolvedConfigPath(Some(explicit)) shouldBe explicit
   }
+
+  private def loadYaml(yaml: String): scala.util.Try[AppConfig] =
+    val tempDir    = newTempDir()
+    val configFile = tempDir.resolve("config.yaml")
+    Files.writeString(configFile, yaml)
+    try new ConfigurationManager().loadConfig(Some(configFile.toString))
+    finally deleteRecursively(tempDir)
+
+  "ConfigurationManager partial files" should "fill omitted sections and fields with their defaults" in {
+    val config = loadYaml("output:\n  max_rows: 10\n").get
+    config.output shouldBe OutputConfig(maxRows = Some(10L))
+    config.cloud shouldBe CloudConfig()
+    config.performance shouldBe PerformanceConfig()
+    config.logging shouldBe LoggingConfig()
+  }
+
+  it should "fill omitted fields inside a nested section" in {
+    val config = loadYaml("cloud:\n  s3:\n    endpoint_url: \"http://localhost:9000\"\n").get
+    config.cloud.s3 shouldBe S3Config(endpointUrl = Some("http://localhost:9000"))
+    config.cloud.gcs shouldBe GCSConfig()
+  }
+
+  it should "treat an empty section as all defaults" in {
+    loadYaml("output:\nlogging:\n  level: DEBUG\n").get shouldBe
+      AppConfig(logging = LoggingConfig(level = "DEBUG"))
+  }
+
+  it should "treat a file with only comments as all defaults" in {
+    loadYaml("# nothing set yet\n# output:\n#   max_rows: 10\n").get shouldBe AppConfig()
+  }
+
+  it should "still reject a field of the wrong type" in {
+    val result = loadYaml("output:\n  max_rows: lots\n")
+    result.isFailure shouldBe true
+    result.failed.get.getMessage should include("Failed to parse configuration")
+  }
+
+  it should "report no warnings when validating a partial file" in {
+    val tempDir    = newTempDir()
+    val configFile = tempDir.resolve("config.yaml")
+    Files.writeString(configFile, "output:\n  max_rows: 10\n")
+    try
+      new ConfigurationManager().validate(Some(configFile.toString)) shouldBe scala.util.Success(
+        Nil
+      )
+    finally deleteRecursively(tempDir)
+  }
 end ConfigurationManagerTest

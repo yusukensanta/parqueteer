@@ -46,7 +46,8 @@ private[cli] object ConfigCommandRenderer:
       )
       if fileExists then
         println(
-          "  Note: config file is parsed for validation only; settings are not yet applied."
+          "  Note: only output.max_rows and cloud.s3.{profile, default_region, endpoint_url} " +
+            "are applied; other settings are validated but not yet applied."
         )
       println()
 
