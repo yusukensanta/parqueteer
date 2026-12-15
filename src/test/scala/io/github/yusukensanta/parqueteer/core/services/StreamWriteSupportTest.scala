@@ -90,6 +90,30 @@ class StreamWriteSupportTest extends CliTestSupport:
       closed = true
       if failOnClose then throw new IOException("upload failed")
 
+  /** A stream that supports Hadoop's abort, as S3A's (via FSDataOutputStream) does. */
+  private class AbortableStream(capable: Boolean = true, abortFails: Boolean = false)
+      extends TrackingStream()
+      with org.apache.hadoop.fs.Abortable
+      with org.apache.hadoop.fs.StreamCapabilities:
+    var aborted = false
+
+    override def hasCapability(capability: String): Boolean =
+      capable && capability == org.apache.hadoop.fs.StreamCapabilities.ABORTABLE_STREAM
+
+    override def abort(): org.apache.hadoop.fs.Abortable.AbortableResult =
+      if abortFails then throw new UnsupportedOperationException("abort")
+      aborted = true
+      new org.apache.hadoop.fs.Abortable.AbortableResult:
+        def alreadyClosed(): Boolean           = false
+        def anyCleanupException(): IOException = null
+  end AbortableStream
+
+  private class ConflictOnCloseStream(conflict: Throwable) extends TrackingStream():
+
+    override def close(): Unit =
+      closed = true
+      throw conflict
+
   private val cloudOut = S3Location("bucket", "out.csv")
 
   "StreamWriteSupport.writeNewOutput" should "write, close the stream and return the count" in {
@@ -149,6 +173,71 @@ class StreamWriteSupportTest extends CliTestSupport:
     res.isLeft shouldBe true
     res.left.toOption.get.userMessage should include("upload failed")
     repo.deleted shouldBe List(cloudOut.path)
+  }
+
+  private val commitConflicts: List[Throwable] = List(
+    new org.apache.hadoop.fs.FileAlreadyExistsException("s3a://bucket/out.csv"),
+    new org.apache.hadoop.fs.s3a.RemoteFileChangedException(
+      "s3a://bucket/out.csv",
+      "upload",
+      "PreconditionFailed"
+    ),
+    new IOException("upload failed", new java.io.IOException("412 Precondition Failed"))
+  )
+
+  it should "return OutputExists without deleting when another writer wins the race at commit" in
+    commitConflicts.foreach { conflict =>
+      val repo = new RecordingRepository(open = () => Success(new ConflictOnCloseStream(conflict)))
+      val res  = new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Right(1L))
+      withClue(conflict.toString) {
+        res shouldBe Left(ParqueteerError.OutputExists(cloudOut.path))
+        repo.deleted shouldBe Nil
+      }
+    }
+
+  it should "abort an abortable stream on a write failure instead of committing and deleting it" in {
+    val stream = new AbortableStream()
+    val repo   = new RecordingRepository(open = () => Success(stream))
+    val err    = ParqueteerError.IOError(new IOException("read failed"))
+    val res    = new StreamWriteSupport(repo).writeNewOutput(cloudOut) { os =>
+      os.write(1); Left(err)
+    }
+    res shouldBe Left(err)
+    stream.aborted shouldBe true
+    stream.closed shouldBe false
+    repo.deleted shouldBe Nil
+  }
+
+  it should "abort an abortable stream when the write throws" in {
+    val stream = new AbortableStream()
+    val repo   = new RecordingRepository(open = () => Success(stream))
+    val res    =
+      new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => throw new IOException("boom"))
+    res.isLeft shouldBe true
+    stream.aborted shouldBe true
+    stream.closed shouldBe false
+    repo.deleted shouldBe Nil
+  }
+
+  it should "fall back to close and delete when the stream cannot abort" in
+    List(new AbortableStream(capable = false), new AbortableStream(abortFails = true)).foreach {
+      stream =>
+        val repo = new RecordingRepository(open = () => Success(stream))
+        val err  = ParqueteerError.IOError(new IOException("read failed"))
+        new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Left(err)) shouldBe Left(err)
+        stream.aborted shouldBe false
+        stream.closed shouldBe true
+        repo.deleted shouldBe List(cloudOut.path)
+    }
+
+  it should "not delete when the fallback close of a failed write hits a commit conflict" in {
+    val stream = new ConflictOnCloseStream(
+      new org.apache.hadoop.fs.FileAlreadyExistsException("s3a://bucket/out.csv")
+    )
+    val repo = new RecordingRepository(open = () => Success(stream))
+    val err  = ParqueteerError.IOError(new IOException("read failed"))
+    new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Left(err)) shouldBe Left(err)
+    repo.deleted shouldBe Nil
   }
 
   it should "report a failure to open the stream without deleting anything" in {

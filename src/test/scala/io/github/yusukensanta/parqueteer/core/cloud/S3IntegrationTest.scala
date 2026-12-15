@@ -8,6 +8,7 @@ import org.scalatest.matchers.should.Matchers
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
+import io.github.yusukensanta.parqueteer.cli.CliTestAccess
 import io.github.yusukensanta.parqueteer.core.formatters.RowStreamWriter
 import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import software.amazon.awssdk.services.s3.model.{
@@ -280,5 +281,30 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     }
     result shouldBe Left(err)
     keyExists(outKey) shouldBe false
+  }
+
+  "convert" should "write parquet from S3 to a CSV object on S3 through the CLI path" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val input = S3Location(testBucket, "cli/input.parquet")
+    assertSuccess(repo.writeContent(input, sampleData, None), "write")
+    val service = new ParquetService(repo)
+    val outPath = s"s3://$testBucket/cli/out.csv"
+
+    CliTestAccess.convert(service, s"s3://$testBucket/cli/input.parquet", outPath) shouldBe Right(
+      ()
+    )
+    val written = readObject("cli/out.csv")
+    written.linesIterator.toList should have length 4
+    written should include("Charlie")
+
+    val again = CliTestAccess.convert(service, s"s3://$testBucket/cli/input.parquet", outPath)
+    again.left.toOption.get shouldBe a[ParqueteerError.OutputExists]
+    readObject("cli/out.csv") shouldBe written
+
+    CliTestAccess
+      .convert(service, s"s3://$testBucket/cli/missing.parquet", s"s3://$testBucket/cli/failed.csv")
+      .isLeft shouldBe true
+    keyExists("cli/failed.csv") shouldBe false
   }
 end S3IntegrationTest
