@@ -317,7 +317,7 @@ parqueteer validate events.parquet \
 # Show effective configuration (CLI flags and environment variables)
 parqueteer config
 
-# Validate config file syntax
+# Validate config file syntax (exits 1 if the file can't be parsed)
 parqueteer config --validate
 ```
 

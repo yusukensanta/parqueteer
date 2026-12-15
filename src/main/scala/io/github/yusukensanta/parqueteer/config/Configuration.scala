@@ -159,9 +159,9 @@ class ConfigurationManager:
         )
       )
     else
-      parseConfigFile(configFile).map(deadFieldWarnings).recover { case ex =>
-        List(CredentialRedactor.redact(Option(ex.getMessage).getOrElse("parse error")))
-      }
+      // A file that can't be parsed is an error, not a warning: `config --validate`
+      // must exit non-zero for it, so leave it as a Failure for the caller.
+      parseConfigFile(configFile).map(deadFieldWarnings)
 
   private def deadFieldWarnings(cfg: AppConfig): List[String] =
     val warnings = List.newBuilder[String]

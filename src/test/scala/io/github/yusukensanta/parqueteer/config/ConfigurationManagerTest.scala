@@ -261,15 +261,15 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
     deleteRecursively(tempDir)
   }
 
-  it should "return issues for malformed YAML" in {
+  it should "fail for malformed YAML" in {
     val manager    = new ConfigurationManager()
     val tempDir    = newTempDir()
     val configFile = tempDir.resolve("bad.yaml")
     Files.writeString(configFile, "output:\n  default_format: [unclosed")
 
     val result = manager.validate(Some(configFile.toString))
-    result.isSuccess shouldBe true
-    result.get should not be empty
+    result.isFailure shouldBe true
+    result.failed.get.getMessage should include("Invalid YAML syntax")
 
     deleteRecursively(tempDir)
   }
