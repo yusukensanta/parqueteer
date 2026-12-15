@@ -113,6 +113,9 @@ private[cli] object MetadataFormatter:
 
   private def bytes(n: Long): String = ByteFormatter.format(n)
 
+  // Footer strings shown on one line or in one table cell.
+  private def oneLine(s: String): String = CellValue.sanitizeInline(s)
+
   private def flags(c: ColumnChunkDetail): String =
     List(
       c.hasDictionary  -> "D",
@@ -295,8 +298,8 @@ private[cli] object MetadataFormatter:
       "=============",
       s"File Size:       ${bytes(f.fileSize)} (${f.fileSize} bytes)"
     ) ++ f.modifiedAt.map(t => s"Modified:        $t") ++ List(
-      s"Format Version:  ${f.version}",
-      s"Created By:      ${f.createdBy.getOrElse("n/a")}",
+      s"Format Version:  ${oneLine(f.version)}",
+      s"Created By:      ${f.createdBy.fold("n/a")(oneLine)}",
       s"Rows:            ${f.rowCount}",
       s"Row Groups:      ${f.rowGroupCount}",
       s"Columns:         ${f.columnCount}"
@@ -306,7 +309,7 @@ private[cli] object MetadataFormatter:
       (if report.keyValueMetadata.isEmpty then List("(none)")
        else
          report.keyValueMetadata.map { case (k, v) =>
-           s"$k = ${truncateKeyValue(v, MaxKeyValueDisplayLength)}"
+           s"${oneLine(k)} = ${truncateKeyValue(oneLine(v), MaxKeyValueDisplayLength)}"
          })
 
     val schemaSection =
@@ -319,7 +322,7 @@ private[cli] object MetadataFormatter:
         columnSchemaCols,
         report.columns.map { c =>
           List(
-            c.path,
+            oneLine(c.path),
             c.physicalType,
             c.logicalType.getOrElse("-"),
             c.repetition,
@@ -343,15 +346,15 @@ private[cli] object MetadataFormatter:
           chunkCols,
           rg.columns.map { c =>
             List(
-              c.path,
+              oneLine(c.path),
               c.codec,
               c.encodings.mkString(","),
               c.valueCount.toString,
               bytes(c.compressedBytes),
               bytes(c.uncompressedBytes),
               c.nullCount.fold("n/a")(_.toString),
-              c.minValue.getOrElse("n/a"),
-              c.maxValue.getOrElse("n/a"),
+              c.minValue.fold("n/a")(oneLine),
+              c.maxValue.fold("n/a")(oneLine),
               flags(c)
             )
           }
@@ -367,9 +370,14 @@ private[cli] object MetadataFormatter:
 
     val pageSections = report.rowGroups.flatMap(pageDetailSections)
 
-    (List(fileSection, keyValueSection, schemaSection, columnSection) ++ rowGroupSections ++
-      extendedSections ++ pageSections :+ legend)
-      .map(_.mkString("\n"))
-      .mkString("\n\n")
+    // The report is plain text (no color codes of our own), and most of it —
+    // key-value metadata, created-by, column paths, min/max statistics — is
+    // read from the file footer, so strip terminal control codes in one place.
+    CellValue.sanitizeTerminal(
+      (List(fileSection, keyValueSection, schemaSection, columnSection) ++ rowGroupSections ++
+        extendedSections ++ pageSections :+ legend)
+        .map(_.mkString("\n"))
+        .mkString("\n\n")
+    )
   end formatTable
 end MetadataFormatter

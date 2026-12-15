@@ -48,6 +48,16 @@ object CellValue:
   def sanitizeTerminal(s: String): String =
     if s.exists(isControlCode) then s.filterNot(isControlCode) else s
 
+  // For single-line fields read from a file (column names, created_by,
+  // key-value metadata, statistics): also turns tab/CR/LF into spaces. A CR
+  // in a footer string can overwrite what the terminal already shows on that
+  // line, and a LF splits a table row.
+  def sanitizeInline(s: String): String =
+    val t = sanitizeTerminal(s)
+    if t.exists(isLineBreakOrTab) then t.map(c => if isLineBreakOrTab(c) then ' ' else c) else t
+
+  private def isLineBreakOrTab(c: Char): Boolean = c == '\t' || c == '\n' || c == '\r'
+
   private def isControlCode(c: Char): Boolean =
     (c < ' ' && c != '\t' && c != '\n' && c != '\r') ||
       c == '\u007F' ||

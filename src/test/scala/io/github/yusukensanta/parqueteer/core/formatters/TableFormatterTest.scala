@@ -443,4 +443,56 @@ class TableFormatterTest extends AnyFlatSpec with Matchers:
     lines(3) should (include("1") and include("null"))
     lines(4) should (include("2") and include("x"))
   }
+
+  "TableFormatter terminal safety" should "strip control codes from column names in the header" in {
+    val name    = "a\u001b]0;pwned\u0007b"
+    val content =
+      FileContent(List(Map(name -> CellValue.I64(1L))), totalRows = 1L, isPartial = false)
+    val out = formatter.formatContent(content, None)
+    out should not include "\u001b"
+    out should not include "\u0007"
+    out should include("a]0;pwnedb")
+  }
+
+  it should "size a header column by its sanitized width" in {
+    val name    = "ab\u001b\u001b\u001b\u001b\u001b\u001b\u001b\u001b"
+    val content =
+      FileContent(List(Map(name -> CellValue.I64(1L))), totalRows = 1L, isPartial = false)
+    formatter.formatContent(content, None).linesIterator.next() shouldBe "┌" + "─" * 5 + "┐"
+  }
+
+  it should "strip control codes from schema column names and footer metadata" in {
+    val schema = ParquetSchema(
+      columns = List(ColumnInfo("x\u001b[2Jy", "INT64", isOptional = false, 0, 0, "SNAPPY")),
+      rowGroupCount = 1L,
+      totalRowCount = 1L
+    )
+    formatter.formatSchema(schema) should not include "\u001b"
+    formatter.formatSchemaDetail(schema) should not include "\u001b"
+    val meta = FileMetadata(
+      fileSize = 1L,
+      createdAt = None,
+      modifiedAt = None,
+      compressionRatio = None,
+      version = "1\u009b",
+      createdBy = Some("evil\u001b]8;;http://x\u0007")
+    )
+    val out = formatter.formatMetadata(meta)
+    out should not include "\u001b"
+    out should not include "\u009b"
+    out should include("Created By:      evil]8;;http://x")
+  }
+
+  it should "keep a header with a line break in its column name on one line" in {
+    val content =
+      FileContent(List(Map("a\nb" -> CellValue.I64(1L))), totalRows = 1L, isPartial = false)
+    val lines = formatter.formatContent(content, None).linesIterator.toList
+    lines(1) should startWith("│a b")
+    lines(2) should startWith("├")
+  }
+
+  it should "not let a carriage return in created_by rewrite the line" in {
+    val meta = FileMetadata(1L, None, None, None, "1", Some("x\rCreated By:      trusted"))
+    formatter.formatMetadata(meta) should not include "\r"
+  }
 end TableFormatterTest

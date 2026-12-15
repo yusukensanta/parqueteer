@@ -64,4 +64,12 @@ class CellValueTest extends AnyFlatSpec with Matchers:
     val b = scala.collection.immutable.ArraySeq.unsafeWrapArray(Array[Byte](1, 2, 4))
     CellValue.Bytes(a) should not be CellValue.Bytes(b)
   }
+
+  "CellValue.sanitizeInline" should "turn tab, CR and LF into spaces and strip control codes" in {
+    CellValue.sanitizeInline("a\tb\nc\rd\u001b[31me") shouldBe "a b c d[31me"
+  }
+
+  it should "pass through normal strings unchanged" in {
+    CellValue.sanitizeInline("plain name") shouldBe "plain name"
+  }
 end CellValueTest

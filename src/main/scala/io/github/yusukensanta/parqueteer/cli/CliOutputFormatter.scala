@@ -1,6 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.{
+  CellValue,
   ColumnInfo,
   FileStats,
   ParquetFile,
@@ -109,10 +110,13 @@ private[cli] object CliOutputFormatter:
       val nullPct =
         if col.nullCount < 0 || stats.totalRows == 0 then "n/a"
         else f"${col.nullCount.toDouble / stats.totalRows * 100}%.1f%%"
-      val min = col.minValue.getOrElse("n/a")
-      val max = col.maxValue.getOrElse("n/a")
+      // Names and min/max statistics come from the file footer.
+      val min  = col.minValue.fold("n/a")(CellValue.sanitizeInline)
+      val max  = col.maxValue.fold("n/a")(CellValue.sanitizeInline)
+      val name = CellValue.sanitizeInline(col.name)
+      val tpe  = CellValue.sanitizeInline(col.dataType)
       sb.append(
-        f"${col.name}%-30s ${col.dataType}%-18s ${nulls}%10s ${nullPct}%7s ${min}%-20s ${max}%-20s\n"
+        f"${name}%-30s ${tpe}%-18s ${nulls}%10s ${nullPct}%7s ${min}%-20s ${max}%-20s\n"
       )
     }
     sb.toString.stripTrailing()
@@ -154,25 +158,28 @@ private[cli] object CliOutputFormatter:
     else
       diff.removed.foreach { c =>
         val opt = if c.isOptional then "optional" else "required"
-        sb.append(s"- ${c.name} (${c.dataType}, $opt)\n")
+        sb.append(s"- ${CellValue.sanitizeInline(c.name)} (${c.dataType}, $opt)\n")
       }
       diff.added.foreach { c =>
         val opt = if c.isOptional then "optional" else "required"
-        sb.append(s"+ ${c.name} (${c.dataType}, $opt)\n")
+        sb.append(s"+ ${CellValue.sanitizeInline(c.name)} (${c.dataType}, $opt)\n")
       }
       diff.changed.foreach { c =>
         val fromOpt = if c.fromOptional then "optional" else "required"
         val toOpt   = if c.toOptional then "optional" else "required"
         if c.fromType != c.toType && c.fromOptional != c.toOptional then
           sb.append(
-            s"~ ${c.name}: ${c.fromType} $fromOpt → ${c.toType} $toOpt\n"
+            s"~ ${CellValue.sanitizeInline(c.name)}: ${c.fromType} $fromOpt → ${c.toType} $toOpt\n"
           )
-        else if c.fromType != c.toType then sb.append(s"~ ${c.name}: ${c.fromType} → ${c.toType}\n")
-        else sb.append(s"~ ${c.name}: $fromOpt → $toOpt\n")
+        else if c.fromType != c.toType then
+          sb.append(s"~ ${CellValue.sanitizeInline(c.name)}: ${c.fromType} → ${c.toType}\n")
+        else sb.append(s"~ ${CellValue.sanitizeInline(c.name)}: $fromOpt → $toOpt\n")
       }
-      if diff.unchanged.nonEmpty then sb.append(s"= ${diff.unchanged.mkString(", ")}")
+      if diff.unchanged.nonEmpty then
+        sb.append(s"= ${diff.unchanged.map(CellValue.sanitizeInline).mkString(", ")}")
 
-    sb.toString.stripTrailing()
+    // Column names come from the files' footers; strip terminal control codes.
+    CellValue.sanitizeTerminal(sb.toString.stripTrailing())
 
   end formatSchemaDiffTable
 
