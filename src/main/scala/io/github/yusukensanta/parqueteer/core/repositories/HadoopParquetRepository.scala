@@ -535,6 +535,28 @@ class HadoopParquetRepository(
           }
         }
 
+  override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+    location match
+      case LocalPath(p) =>
+        Try {
+          val path = java.nio.file.Paths.get(p)
+          Option(path.toAbsolutePath.getParent).foreach(java.nio.file.Files.createDirectories(_))
+          java.nio.file.Files.newOutputStream(
+            path,
+            java.nio.file.StandardOpenOption.CREATE_NEW,
+            java.nio.file.StandardOpenOption.WRITE
+          )
+        }
+      case _ =>
+        // The same FileSystem and Configuration as the parquet writer; create
+        // with overwrite = false refuses an existing object.
+        withHadoopConfig(location) { hadoopConfig =>
+          Try {
+            val path = new HadoopPath(location.path)
+            path.getFileSystem(hadoopConfig).create(path, false)
+          }
+        }
+
   def readStats(file: ParquetFile): Try[FileStats] =
     withHadoopConfig(file.location) { hadoopConfig =>
       Try {

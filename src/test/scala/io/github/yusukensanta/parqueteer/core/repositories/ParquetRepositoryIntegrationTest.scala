@@ -1605,4 +1605,28 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     repo.writeContent(loc, rows, None, WriteConfig(pageSize = 1024)).isSuccess shouldBe true
     repo.readContent(ParquetFile(loc), ReadConfig()).get.rows should have length 2000
   }
+
+  "HadoopParquetRepository.createOutputStream" should "create a new local file, including missing parent directories" taggedAs IntegrationTest in {
+    val dir = Files.createTempDirectory("parqueteer_out_")
+    val out = dir.resolve("nested/out.csv")
+    try
+      val os = repo.createOutputStream(LocalPath(out.toString)).get
+      try os.write("a\n".getBytes("UTF-8"))
+      finally os.close()
+      Files.readString(out) shouldBe "a\n"
+    finally
+      Files.deleteIfExists(out)
+      Files.deleteIfExists(out.getParent)
+      Files.deleteIfExists(dir)
+  }
+
+  it should "refuse to open an existing local file" taggedAs IntegrationTest in {
+    val existing = Files.createTempFile("parqueteer_out_", ".csv")
+    try
+      Files.writeString(existing, "keep")
+      val res = repo.createOutputStream(LocalPath(existing.toString))
+      res.failed.get shouldBe a[java.nio.file.FileAlreadyExistsException]
+      Files.readString(existing) shouldBe "keep"
+    finally Files.deleteIfExists(existing)
+  }
 end ParquetRepositoryIntegrationTest

@@ -161,6 +161,9 @@ parqueteer convert data.parquet data.json
 
 # Parquet to CSV
 parqueteer convert data.parquet data.csv
+
+# Text output can go straight to cloud storage (refused if the object exists)
+parqueteer convert s3://bucket/data.parquet s3://bucket/exports/data.csv
 ```
 
 ### Inspect Schema
@@ -401,7 +404,7 @@ Every failure maps to a stable exit code, so scripts and CI jobs can branch on
 | `6` | Invalid format | Unsupported conversion pair or input format; mixed input formats in one glob |
 | `7` | Invalid filter | `--filter` expression could not be parsed |
 | `8` | Output already exists | parqueteer never overwrites; remove the file or choose another path |
-| `9` | Unsupported operation | e.g. reading parquet from stdin, merging nested columns, text output to a cloud URI |
+| `9` | Unsupported operation | e.g. reading parquet from stdin, merging nested columns |
 | `10` | Invalid location | Unsupported scheme (`ftp://`) or malformed URL (`s3:/bucket`, `wasb://`) |
 
 Code `1` is shared by "the check ran and failed" and generic I/O errors; read

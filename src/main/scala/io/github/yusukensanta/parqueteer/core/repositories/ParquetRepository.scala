@@ -60,6 +60,17 @@ trait ParquetRepository:
    */
   def outputExists(@scala.annotation.unused location: StorageLocation): Try[Boolean] =
     scala.util.Success(false)
+
+  /**
+   * Opens a new file at `location` for raw bytes (text conversion output).
+   * Never overwrites: fails with a FileAlreadyExistsException when something
+   * already exists there. Closing the stream commits the file; on an object
+   * store that is when the upload completes, so a close failure is a write
+   * failure. Defaults to failing so test doubles needn't implement it.
+   */
+  def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+    val _ = location
+    Failure(new UnsupportedOperationException("createOutputStream is not implemented"))
   def readStats(file: ParquetFile): Try[FileStats]
 
   /**

@@ -8,10 +8,14 @@ import org.scalatest.matchers.should.Matchers
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
+import io.github.yusukensanta.parqueteer.cli.CliTestAccess
+import io.github.yusukensanta.parqueteer.core.formatters.RowStreamWriter
+import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import software.amazon.awssdk.services.s3.model.{
   CreateBucketRequest,
   DeleteBucketRequest,
   DeleteObjectRequest,
+  GetObjectRequest,
   ListObjectsV2Request
 }
 import java.net.URI
@@ -204,5 +208,103 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     )
     content.rows should have length 2
     content.isPartial shouldBe true
+  }
+
+  // ── Text output to S3 ───────────────────────────────────────────────────
+
+  private def keyExists(key: String): Boolean =
+    s3Client
+      .listObjectsV2(ListObjectsV2Request.builder().bucket(testBucket).prefix(key).build())
+      .contents()
+      .asScala
+      .exists(_.key() == key)
+
+  private def readObject(key: String): String =
+    s3Client
+      .getObjectAsBytes(GetObjectRequest.builder().bucket(testBucket).key(key).build())
+      .asUtf8String()
+
+  // Streams every row of `input` as CSV into `os`, as the convert command does.
+  private def csvFrom(service: ParquetService, input: String)(
+      os: java.io.OutputStream
+  ): Either[ParqueteerError, Long] =
+    val ps     = new java.io.PrintStream(os, false, "UTF-8")
+    val writer = RowStreamWriter(OutputFormat.CSV, ps)
+    writer.begin()
+    val result = service.streamRead(input, ReadConfig())(writer.writeRow)
+    writer.end()
+    ps.flush()
+    result
+
+  "ParquetService.writeTextOutput" should "stream text converted from an S3 parquet file to an S3 object" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val input = S3Location(testBucket, "text/input.parquet")
+    assertSuccess(repo.writeContent(input, sampleData, None), "write")
+    val service = new ParquetService(repo)
+
+    val outKey = "text/out.csv"
+    val result = service.writeTextOutput(s"s3://$testBucket/$outKey")(csvFrom(service, input.path))
+    result shouldBe Right(3L)
+    val lines = readObject(outKey).linesIterator.toList
+    lines.head.split(",").toSet shouldBe Set("id", "name", "score")
+    lines.tail should have length 3
+    lines.mkString("\n") should include("Alice")
+  }
+
+  it should "refuse an existing S3 output and leave it untouched" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val service = new ParquetService(repo)
+    val outPath = s"s3://$testBucket/text/existing.csv"
+    service.writeTextOutput(outPath) { os =>
+      os.write("original\n".getBytes("UTF-8")); Right(1L)
+    } shouldBe Right(1L)
+
+    var called = false
+    val second = service.writeTextOutput(outPath) { os =>
+      called = true; os.write("replaced\n".getBytes("UTF-8")); Right(1L)
+    }
+    second.left.toOption.get shouldBe a[ParqueteerError.OutputExists]
+    called shouldBe false
+    readObject("text/existing.csv") shouldBe "original\n"
+  }
+
+  it should "delete the partial S3 object when the write fails" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val service = new ParquetService(repo)
+    val outKey  = "text/failed.csv"
+    val err     = ParqueteerError.IOError(new java.io.IOException("read failed midway"))
+    val result  = service.writeTextOutput(s"s3://$testBucket/$outKey") { os =>
+      os.write(("partial row\n" * 1000).getBytes("UTF-8")); Left(err)
+    }
+    result shouldBe Left(err)
+    keyExists(outKey) shouldBe false
+  }
+
+  "convert" should "write parquet from S3 to a CSV object on S3 through the CLI path" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val input = S3Location(testBucket, "cli/input.parquet")
+    assertSuccess(repo.writeContent(input, sampleData, None), "write")
+    val service = new ParquetService(repo)
+    val outPath = s"s3://$testBucket/cli/out.csv"
+
+    CliTestAccess.convert(service, s"s3://$testBucket/cli/input.parquet", outPath) shouldBe Right(
+      ()
+    )
+    val written = readObject("cli/out.csv")
+    written.linesIterator.toList should have length 4
+    written should include("Charlie")
+
+    val again = CliTestAccess.convert(service, s"s3://$testBucket/cli/input.parquet", outPath)
+    again.left.toOption.get shouldBe a[ParqueteerError.OutputExists]
+    readObject("cli/out.csv") shouldBe written
+
+    CliTestAccess
+      .convert(service, s"s3://$testBucket/cli/missing.parquet", s"s3://$testBucket/cli/failed.csv")
+      .isLeft shouldBe true
+    keyExists("cli/failed.csv") shouldBe false
   }
 end S3IntegrationTest
