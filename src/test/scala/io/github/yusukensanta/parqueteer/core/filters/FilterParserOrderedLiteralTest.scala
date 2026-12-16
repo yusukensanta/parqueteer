@@ -228,6 +228,67 @@ class FilterParserOrderedLiteralTest
     error("""legacy_ts >= "2026-01-01T00:00:00Z"""") should include("INT96")
   }
 
+  // ── Equality and IN with string literals ─────────────────────────────────
+
+  "= and != on a DATE column" should "compare the epoch day" in {
+    val day = LocalDate.parse("2026-01-01").toEpochDay
+    predicate("""d = "2026-01-01"""").toString shouldBe s"eq(d, $day)"
+    predicate("""d != "2026-01-01"""").toString shouldBe s"noteq(d, $day)"
+  }
+
+  it should "reject an unparseable literal" in {
+    error("""d = "2026-13-01"""") should include("yyyy-MM-dd")
+    error("""d IN ("2026-01-01", "soon")""") should include("yyyy-MM-dd")
+  }
+
+  "= and != on a TIMESTAMP column" should "compare in the column's unit" in {
+    val i = Instant.parse("2026-01-01T00:00:00Z")
+    predicate("""ts = "2026-01-01T00:00:00Z"""").toString shouldBe s"eq(ts, ${micros(i)})"
+    predicate("""ts != "2026-01-01T00:00:00Z"""").toString shouldBe s"noteq(ts, ${micros(i)})"
+    predicate("""ts_ms = "2026-01-01"""").toString shouldBe s"eq(ts_ms, ${i.toEpochMilli})"
+  }
+
+  it should "match nothing for = and everything for != when the literal is finer than the unit" in {
+    // No MILLIS value equals 1.5 ms. = becomes (null AND not null); != keeps every row,
+    // nulls included, as notEq does for a value that is present.
+    predicate("""ts_ms = "1970-01-01T00:00:00.0015Z"""").toString shouldBe
+      "and(eq(ts_ms, null), noteq(ts_ms, null))"
+    predicate("""ts_ms != "1970-01-01T00:00:00.0015Z"""").toString shouldBe
+      "or(eq(ts_ms, null), noteq(ts_ms, null))"
+  }
+
+  it should "reject an offset on a local timestamp" in {
+    error("""local_ts = "2026-01-01T10:00:00Z"""") should include("offset")
+  }
+
+  "IN with string literals" should "build an INT32 IN on a DATE column" in {
+    val d1  = LocalDate.parse("2026-01-01").toEpochDay
+    val d2  = LocalDate.parse("2026-01-02").toEpochDay
+    val str = predicate("""d IN ("2026-01-01", "2026-01-02")""").toString
+    str should startWith("userdefinedbyinstance(d, in(")
+    str should include(d1.toString)
+    str should include(d2.toString)
+    str should not include "Binary"
+  }
+
+  it should "build an INT64 IN on a TIMESTAMP column, dropping literals finer than the unit" in {
+    val ms = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli
+    predicate(
+      """ts_ms IN ("2026-01-01T00:00:00Z", "1970-01-01T00:00:00.0015Z")"""
+    ).toString shouldBe s"userdefinedbyinstance(ts_ms, in($ms))"
+  }
+
+  it should "match nothing when no literal is exact at the column's unit" in {
+    predicate("""ts_ms IN ("1970-01-01T00:00:00.0015Z")""").toString shouldBe
+      "and(eq(ts_ms, null), noteq(ts_ms, null))"
+  }
+
+  it should "keep a BINARY IN on a string column and without a schema" in {
+    predicate("""name IN ("a", "b")""").toString should include("Binary{\"a\"}")
+    FilterParser.parse("""d IN ("2026-01-01")""") shouldBe a[Right[?, ?]]
+    predicate("""name = "a"""").toString shouldBe "eq(name, Binary{\"a\"})"
+  }
+
   // ── Nested columns ────────────────────────────────────────────────────────
 
   "Ordered comparisons on a nested column" should "resolve the leaf's DATE or TIMESTAMP type" in {
