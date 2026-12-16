@@ -63,6 +63,22 @@ private class FilterParserImpl(schema: Option[MessageType]):
   private val keywords =
     Set("AND", "OR", "NOT", "BETWEEN", "IN", "IS", "NULL", "TRUE", "FALSE")
 
+  // How an error message names a token: as the user wrote it, never the enum's toString.
+  // A string literal is shown in double quotes, sanitized because it may hold control
+  // characters; the end of input is not a token the user wrote, so it is not quoted.
+  private def describe(t: Token): String = t match
+    case Token.Kw(name)   => s"'$name'"
+    case Token.Id(name)   => s"'${CellValue.sanitizeInline(name)}'"
+    case Token.Str(value) => s"\"${CellValue.sanitizeInline(value)}\""
+    case Token.Lng(value) => s"'$value'"
+    case Token.Dbl(value) => s"'$value'"
+    case Token.Op(sym)    => s"'$sym'"
+    case Token.LParen     => "'('"
+    case Token.RParen     => "')'"
+    case Token.Comma      => "','"
+    case Token.Dot        => "'.'"
+    case Token.Eof        => "end of input"
+
   private def tokenize(input: String): Either[String, Vector[Token]] = Try {
     val buf = scala.collection.mutable.ListBuffer.empty[Token]
     var i   = 0
@@ -228,7 +244,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
           else Left("Filter parse error: missing closing ')'")
         }
       case Token.Id(_) => parseAtom()
-      case other       => Left(s"Filter parse error: unexpected token '$other'")
+      case other       => Left(s"Filter parse error: unexpected ${describe(other)}")
 
   private def parseAtom(): Either[String, Filter] =
     parseColumnName().flatMap(requireColumn).flatMap { col =>
@@ -246,13 +262,13 @@ private class FilterParserImpl(schema: Option[MessageType]):
               advance()
               parseLike(col, negated = true)
             case other =>
-              Left(s"Filter parse error: expected LIKE after '$col NOT', got '$other'")
+              Left(s"Filter parse error: expected LIKE after '$col NOT', got ${describe(other)}")
         case Token.Op(op) =>
           advance()
           parseValue().flatMap(v => buildComparison(col, op, v))
         case other =>
           Left(
-            s"Filter parse error: expected operator after column '$col', got '$other'"
+            s"Filter parse error: expected operator after column '$col', got ${describe(other)}"
           )
     }
 
@@ -277,11 +293,11 @@ private class FilterParserImpl(schema: Option[MessageType]):
             case Token.Id(n) => advance(); buf += n
             case other       =>
               err = Some(
-                s"Filter parse error: expected identifier after '.', got '$other'"
+                s"Filter parse error: expected identifier after '.', got ${describe(other)}"
               )
         err.toLeft(buf.mkString("."))
       case other =>
-        Left(s"Filter parse error: expected column name, got '$other'")
+        Left(s"Filter parse error: expected column name, got ${describe(other)}")
 
   private def parseValue(): Either[String, FilterValue] =
     peek match
@@ -290,7 +306,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case Token.Kw("FALSE") => advance(); Right(false)
       case Token.Lng(l)      => advance(); Right(l)
       case Token.Dbl(d)      => advance(); Right(d)
-      case other             => Left(s"Filter parse error: expected value, got '$other'")
+      case other             => Left(s"Filter parse error: expected value, got ${describe(other)}")
 
   private def parseBetweenBound(): Either[String, NumericValue | String] =
     peek match
@@ -298,7 +314,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case Token.Dbl(d) => advance(); Right(d)
       case Token.Str(s) => advance(); Right(s)
       case other        =>
-        Left(s"Filter parse error: expected numeric or string value, got '$other'")
+        Left(s"Filter parse error: expected numeric or string value, got ${describe(other)}")
 
   private def parseBetween(col: String): Either[String, Filter] =
     advance() // consume BETWEEN
@@ -306,7 +322,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
       low <- parseBetweenBound()
       _   <-
         if peek == Token.Kw("AND") then Right(advance())
-        else Left(s"Filter parse error: expected AND in BETWEEN, got '$peek'")
+        else Left(s"Filter parse error: expected AND in BETWEEN, got ${describe(peek)}")
       high <- parseBetweenBound()
       f    <- (low, high) match
         case (l: String, h: String)             => buildOrderedBetween(col, l, h)
@@ -319,7 +335,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
 
   private def parseIn(col: String): Either[String, Filter] =
     advance() // consume IN
-    if peek != Token.LParen then Left(s"Filter parse error: expected '(' after IN, got '$peek'")
+    if peek != Token.LParen then
+      Left(s"Filter parse error: expected '(' after IN, got ${describe(peek)}")
     else
       advance()
       val vals                = scala.collection.mutable.ListBuffer.empty[FilterValue]
@@ -337,7 +354,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         case None    =>
           if peek != Token.RParen then
             Left(
-              s"Filter parse error: expected ')' after IN list, got '$peek'"
+              s"Filter parse error: expected ')' after IN list, got ${describe(peek)}"
             )
           else
             advance(); buildIn(col, vals.toList)
@@ -365,7 +382,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         case _ => Right(buildIsNullFilter(col, isNull))
     else
       val after = if hasNot then "IS NOT" else "IS"
-      Left(s"Filter parse error: expected NULL after $after, got '$peek'")
+      Left(s"Filter parse error: expected NULL after $after, got ${describe(peek)}")
   end parseIsNull
 
   // LIKE and ESCAPE are matched as identifiers, not reserved keywords, so a column named
@@ -383,7 +400,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
               case Token.Str(e) => advance(); Right(Some(e))
               case other        =>
                 Left(
-                  s"Filter parse error: ESCAPE in $op on column '$col' takes a double-quoted character, got '$other'"
+                  s"Filter parse error: ESCAPE in $op on column '$col' takes a double-quoted character, got ${describe(other)}"
                 )
           case _ => Right(None)
         for
@@ -396,7 +413,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         yield buildLikeFilter(col, p, negated)
       case other =>
         Left(
-          s"Filter parse error: $op on column '$col' takes a double-quoted string pattern, got '$other'"
+          s"Filter parse error: $op on column '$col' takes a double-quoted string pattern, got ${describe(other)}"
         )
   end parseLike
 
