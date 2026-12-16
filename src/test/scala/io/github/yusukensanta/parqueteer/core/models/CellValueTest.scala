@@ -72,4 +72,12 @@ class CellValueTest extends AnyFlatSpec with Matchers:
   it should "pass through normal strings unchanged" in {
     CellValue.sanitizeInline("plain name") shouldBe "plain name"
   }
+
+  "CellValue.sanitizeCell" should "show tab, LF and CR as visible escapes and strip control codes" in {
+    CellValue.sanitizeCell("a\tb\nc\rd\u001b[31me") shouldBe "a\\tb\\nc\\rd[31me"
+  }
+
+  it should "pass through normal strings unchanged" in {
+    CellValue.sanitizeCell("plain value") shouldBe "plain value"
+  }
 end CellValueTest

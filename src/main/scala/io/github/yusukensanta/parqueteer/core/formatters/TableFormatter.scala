@@ -233,19 +233,22 @@ class TableFormatter extends OutputFormatter:
 
   // Every table cell — data, column names, schema and metadata fields read
   // from the file footer — is drawn through here, so stripping terminal
-  // control codes here keeps attacker-controlled names out of the terminal.
+  // control codes and escaping tab/LF/CR here keeps attacker-controlled text
+  // from reaching the terminal or breaking the row.
   private[formatters] def drawRow(
       values: List[String],
       widths: List[Int]
   ): String =
     val paddedValues = values.zip(widths).map { case (value, width) =>
-      val truncated = truncate(CellValue.sanitizeTerminal(value), width)
+      val truncated = truncate(CellValue.sanitizeCell(value), width)
       padRight(truncated, width)
     }
     "│" + paddedValues.mkString("│") + "│"
 
+  // Cells show tab, LF and CR as escapes so a value can't split or overwrite
+  // its row; the width is then measured on what is drawn.
   private[formatters] def formatValue(value: CellValue): String =
-    value.safeDisplay
+    CellValue.sanitizeCell(value.display)
 
   private[formatters] def truncate(str: String, maxWidth: Int): String =
     if maxWidth <= 0 then ""

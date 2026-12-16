@@ -495,4 +495,19 @@ class TableFormatterTest extends AnyFlatSpec with Matchers:
     val meta = FileMetadata(1L, None, None, None, "1", Some("x\rCreated By:      trusted"))
     formatter.formatMetadata(meta) should not include "\r"
   }
+
+  it should "keep a cell with tab, LF and CR on one aligned row, shown as escapes" in {
+    val content = FileContent(
+      List(Map("v" -> CellValue.Str("a\tb\nc\rd"), "n" -> CellValue.I64(1L))),
+      totalRows = 1L,
+      isPartial = false
+    )
+    val out = formatter.formatContent(content, None)
+    out should not include "\t"
+    out should not include "\r"
+    val lines = out.linesIterator.toList
+    lines(3) should include("a\\tb\\nc\\rd")
+    lines(4) should startWith("└")
+    lines.take(5).map(formatter.displayWidth).distinct should have size 1
+  }
 end TableFormatterTest

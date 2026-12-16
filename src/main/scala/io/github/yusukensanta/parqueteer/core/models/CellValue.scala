@@ -64,6 +64,22 @@ object CellValue:
     val t = sanitizeTerminal(s)
     if t.exists(isLineBreakOrTab) then t.map(c => if isLineBreakOrTab(c) then ' ' else c) else t
 
+  // For a table or pretty cell: like sanitizeTerminal, but shows tab, LF and
+  // CR as the escapes \t, \n and \r, so a value stays on its row and its width
+  // is counted right. JSON and CSV keep the real characters.
+  def sanitizeCell(s: String): String =
+    val t = sanitizeTerminal(s)
+    if !t.exists(isLineBreakOrTab) then t
+    else
+      val sb = new StringBuilder(t.length + 8)
+      t.foreach {
+        case '\t' => sb.append("\\t")
+        case '\n' => sb.append("\\n")
+        case '\r' => sb.append("\\r")
+        case c    => sb.append(c)
+      }
+      sb.toString
+
   private def isLineBreakOrTab(c: Char): Boolean = c == '\t' || c == '\n' || c == '\r'
 
   private def isControlCode(c: Char): Boolean =

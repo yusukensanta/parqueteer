@@ -130,7 +130,7 @@ object RowStreamWriter:
       OutputFormatter
         .projectRow(row, nameToIndex, columns.length)
         .iterator
-        .map(v => (if v == null then CellValue.Null else v).safeDisplay)
+        .map(v => tf.formatValue(if v == null then CellValue.Null else v))
         .toList
 
     private def flushSample(): Unit =
