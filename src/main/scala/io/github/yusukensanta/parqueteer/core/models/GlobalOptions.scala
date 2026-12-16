@@ -1,11 +1,13 @@
 package io.github.yusukensanta.parqueteer.core.models
 
+import java.util.Locale
+
 enum ColorMode:
   case Auto, Always, Never
 
 object ColorMode:
 
-  def fromString(s: String): Option[ColorMode] = s.toLowerCase match
+  def fromString(s: String): Option[ColorMode] = s.toLowerCase(Locale.ROOT) match
     case "always" => Some(Always)
     case "never"  => Some(Never)
     case "auto"   => Some(Auto)

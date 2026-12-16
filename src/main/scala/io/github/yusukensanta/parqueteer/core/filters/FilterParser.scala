@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 import java.time.{DateTimeException, Instant, LocalDate, LocalDateTime, OffsetDateTime, ZoneOffset}
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
+import java.util.Locale
 
 type FilterValue          = Long | Double | String | Boolean
 private type NumericValue = Long | Double
@@ -114,7 +115,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
           val start = i
           while i < n && (input(i).isLetterOrDigit || input(i) == '_') do i += 1
           val word = input.substring(start, i)
-          if keywords.contains(word.toUpperCase) then buf += Token.Kw(word.toUpperCase)
+          if keywords.contains(word.toUpperCase(Locale.ROOT)) then
+            buf += Token.Kw(word.toUpperCase(Locale.ROOT))
           else buf += Token.Id(word)
         case c
             if c.isDigit || (c == '-' && i + 1 < n && input(i + 1).isDigit &&

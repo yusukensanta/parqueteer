@@ -7,6 +7,8 @@ import io.github.yusukensanta.parqueteer.core.models.{
   ParquetSchema
 }
 
+import java.util.Locale
+
 class PrettyFormatter(
     useColors: Boolean = !sys.env.get("NO_COLOR").exists(_.nonEmpty)
 ) extends OutputFormatter:
@@ -131,7 +133,7 @@ class PrettyFormatter(
     else safe
 
   private def colorizeType(dataType: String): String =
-    dataType.toUpperCase match
+    dataType.toUpperCase(Locale.ROOT) match
       case t if t.contains("INT")                           => colorize(dataType, Blue)
       case t if t.contains("FLOAT") || t.contains("DOUBLE") =>
         colorize(dataType, Magenta)

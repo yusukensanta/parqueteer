@@ -1,6 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.models
 
 import scala.concurrent.duration.{Duration, FiniteDuration}
+import java.util.Locale
 
 /** Controls how rows are read: row limit, column projection, filter, output format, parallelism. */
 case class ReadConfig(
@@ -47,7 +48,7 @@ enum CompressionType:
 object CompressionType:
 
   /** Case-insensitive lookup by CLI name; accepts "none"/"uncompressed" and "gz"/"gzip". */
-  def fromString(s: String): Option[CompressionType] = s.toLowerCase match
+  def fromString(s: String): Option[CompressionType] = s.toLowerCase(Locale.ROOT) match
     case "none" | "uncompressed" => Some(Uncompressed)
     case "snappy"                => Some(Snappy)
     case "gzip" | "gz"           => Some(Gzip)

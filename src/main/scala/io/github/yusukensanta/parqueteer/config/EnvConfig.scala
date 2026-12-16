@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.config
 import io.github.yusukensanta.parqueteer.core.models.{ColorMode, GlobalOptions}
 import io.github.yusukensanta.parqueteer.core.models.OutputFormat
 import io.github.yusukensanta.parqueteer.core.util.Warnings
+import java.util.Locale
 
 object EnvConfig:
 
@@ -54,7 +55,7 @@ object EnvConfig:
 
   private[config] def verbose(env: EnvLookup): Boolean =
     env("PARQUETEER_VERBOSE").exists { v =>
-      Set("true", "1", "yes", "on").contains(v.toLowerCase)
+      Set("true", "1", "yes", "on").contains(v.toLowerCase(Locale.ROOT))
     }
 
   def parsedMaxRows: Option[Long] = parsedMaxRows(defaultEnv)

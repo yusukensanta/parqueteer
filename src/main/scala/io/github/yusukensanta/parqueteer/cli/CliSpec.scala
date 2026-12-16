@@ -9,6 +9,7 @@ import io.github.yusukensanta.parqueteer.core.models.{
 
 import scopt.ParserIntrospection as Introspect
 import scopt.ParserIntrospection.Kind
+import java.util.Locale
 
 /**
  * The CLI's commands and options as data, read from the scopt definitions in
@@ -45,15 +46,17 @@ private[cli] object CliSpec:
   // Allowed values of each enum-valued option, shared with ArgumentParser so
   // validation, help and completions can't disagree.
   object Choices:
-    val formats: List[String] = OutputFormat.values.toList.map(_.toString.toLowerCase)
+    val formats: List[String] = OutputFormat.values.toList.map(_.toString.toLowerCase(Locale.ROOT))
 
     val tableOrJson: List[String] =
-      List(OutputFormat.Table, OutputFormat.JSON).map(_.toString.toLowerCase)
+      List(OutputFormat.Table, OutputFormat.JSON).map(_.toString.toLowerCase(Locale.ROOT))
     val compressions: List[String] = List("none", "snappy", "gzip", "lzo", "brotli", "lz4", "zstd")
     val inputFormats: List[String] = InputFormat.values.toList.map(_.name)
-    val schemaModes: List[String]  = SchemaMode.values.toList.map(_.toString.toLowerCase)
-    val colors: List[String]       = ColorMode.values.toList.map(_.toString.toLowerCase)
-    val shells: List[String]       = Shell.values.toList.map(_.toString.toLowerCase)
+
+    val schemaModes: List[String] =
+      SchemaMode.values.toList.map(_.toString.toLowerCase(Locale.ROOT))
+    val colors: List[String] = ColorMode.values.toList.map(_.toString.toLowerCase(Locale.ROOT))
+    val shells: List[String] = Shell.values.toList.map(_.toString.toLowerCase(Locale.ROOT))
 
   private lazy val defs = ArgumentParser.parser.toList.filterNot(_.isHidden)
 

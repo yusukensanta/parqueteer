@@ -1,5 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.util
 
+import java.util.Locale
+
 object SizeParser:
 
   private val units = Map(
@@ -20,7 +22,7 @@ object SizeParser:
     """(\d+(?:\.\d+)?)\s*(T(?:B)?|G(?:B)?|M(?:B)?|K(?:B)?|B)?""".r
 
   def parse(sizeStr: String): Long =
-    sizeStr.trim.toUpperCase match
+    sizeStr.trim.toUpperCase(Locale.ROOT) match
       case pattern(size, unit) =>
         val multiplier = units.getOrElse(Option(unit).getOrElse("B"), 1L)
         val bytes      = BigDecimal(size) * multiplier

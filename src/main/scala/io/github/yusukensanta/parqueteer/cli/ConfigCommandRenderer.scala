@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.cli
 import io.github.yusukensanta.parqueteer.config.{ConfigurationManager, EnvConfig}
 import io.github.yusukensanta.parqueteer.core.models.GlobalOptions
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
+import java.util.Locale
 
 private[cli] object ConfigCommandRenderer:
 
@@ -64,7 +65,7 @@ private[cli] object ConfigCommandRenderer:
 
       println("Resolved settings:")
       val fmt = EnvConfig.parsedDefaultFormat
-        .map(_.toString.toLowerCase + " [env]")
+        .map(_.toString.toLowerCase(Locale.ROOT) + " [env]")
         .getOrElse("table [default]")
       println(s"  format:   $fmt")
       val color =
@@ -73,7 +74,7 @@ private[cli] object ConfigCommandRenderer:
           if sys.env.get("NO_COLOR").exists(_.nonEmpty) then "[env: NO_COLOR]"
           else if sys.env.contains("PARQUETEER_COLOR") then "[env]"
           else "[default]"
-        s"${cm.toString.toLowerCase} $src"
+        s"${cm.toString.toLowerCase(Locale.ROOT)} $src"
       println(s"  color:    $color")
       val verboseFlag =
         if globalOptions.verbose then "true [cli/env]" else "false [default]"
