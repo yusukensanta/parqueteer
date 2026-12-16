@@ -158,9 +158,15 @@ private[cli] object InspectCommands:
   end executeValidateMulti
 
   // One ✓/✗ line per assertion, with the value the footer actually holds.
+  // The detail quotes footer statistics, so it is sanitized like the stats
+  // table (CLAUDE.md rule 6); the source is too, as it is echoed back.
   private[cli] def formatAssertResults(results: List[StatsAssertion.Result]): String =
+    import CellValue.sanitizeInline
     results
-      .map(r => s"${if r.ok then "✓" else "✗"} assert ${r.assertion.source} (${r.detail})")
+      .map { r =>
+        val mark = if r.ok then "✓" else "✗"
+        s"$mark assert ${sanitizeInline(r.assertion.source)} (${sanitizeInline(r.detail)})"
+      }
       .mkString("\n")
 
   // One line when the schema matches; otherwise the standard schema-diff

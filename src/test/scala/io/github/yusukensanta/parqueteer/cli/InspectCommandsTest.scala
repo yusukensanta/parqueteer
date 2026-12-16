@@ -414,4 +414,26 @@ class InspectCommandsTest extends CliTestSupport:
       quietOpts
     ) shouldBe 0
   }
+
+  "formatAssertResults" should "strip terminal control codes from footer statistics and the source" in {
+    import io.github.yusukensanta.parqueteer.core.services.StatsAssertion
+    val evil  = "Z\u001b]0;pwned\u0007\u001b[2J\r\nok"
+    val stats = FileStats(
+      columns = List(ColumnStats("name", "BINARY", 0L, Some(evil), Some(evil))),
+      totalRows = 1L,
+      rowGroupCount = 1L
+    )
+    def run(source: String): String =
+      InspectCommands.formatAssertResults(
+        List(StatsAssertion.evaluate(StatsAssertion.parse(source).toOption.get, stats))
+      )
+    val asText   = run("name.max <= \"zzz\"")
+    val asNumber = run("name.min >= 0")
+    val inSource = run("name.max <= \"\u001b[31m\"")
+    for out <- List(asText, asNumber, inSource) do
+      out.exists(c => c < ' ' || (c >= '\u007f' && c <= '\u009f')) shouldBe false
+    asText should include("actual Z]0;pwned[2J  ok")
+    asNumber should include("'Z]0;pwned[2J  ok' is not numeric")
+    inSource should include("assert name.max <= \"[31m\"")
+  }
 end InspectCommandsTest
