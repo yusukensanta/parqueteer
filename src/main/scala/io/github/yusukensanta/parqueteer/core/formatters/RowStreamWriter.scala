@@ -92,9 +92,10 @@ object RowStreamWriter:
       columns = discoverColumns(sample)
       columnsSet = columns.toSet
       nameToIndex = OutputFormatter.indexColumns(columns)
+      // Column names come from the file footer (CLAUDE.md rule 6).
       out.print(
         columns
-          .map(CSVFormatter.escapeField)
+          .map(c => CSVFormatter.escapeField(CellValue.sanitizeTerminal(c)))
           .mkString(",") + CSVFormatter.Newline
       )
       sample.foreach(emitRow)

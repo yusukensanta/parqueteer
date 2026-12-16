@@ -52,7 +52,8 @@ class CSVFormatter extends OutputFormatter:
 
       val sb = new StringBuilder()
 
-      sb.append(formatRow(columns))
+      // Column names come from the file footer (CLAUDE.md rule 6).
+      sb.append(formatRow(columns.map(CellValue.sanitizeTerminal)))
       sb.append(Newline)
 
       rows.foreach { row =>
@@ -76,7 +77,7 @@ class CSVFormatter extends OutputFormatter:
 
     schema.columns.foreach { col =>
       val row = List(
-        col.name,
+        CellValue.sanitizeTerminal(col.name),
         col.dataType,
         if col.isOptional then "Yes" else "No",
         col.compressionType

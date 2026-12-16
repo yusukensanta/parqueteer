@@ -440,4 +440,14 @@ class RowStreamWriterTest extends AnyFlatSpec with Matchers:
     val dataLine = out.split("\r?\n").last
     dataLine shouldBe "'-"
   }
+  // ── Terminal sanitization of footer column names (CLAUDE.md rule 6) ─────────
+
+  "RowStreamWriter CSV" should "strip terminal control codes from header column names" in {
+    val row   = Map("a\u001b]0;pwned\u0007b" -> CellValue.I64(1L))
+    val out   = run(OutputFormat.CSV, List(row))
+    val lines = out.split("\r\n")
+    out should not include "\u001b"
+    lines(0) shouldBe "a]0;pwnedb"
+    lines(1) shouldBe "1"
+  }
 end RowStreamWriterTest

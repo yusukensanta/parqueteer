@@ -244,4 +244,29 @@ class CSVFormatterTest extends AnyFlatSpec with Matchers:
     lines(1) shouldBe "1,"
     lines(2) shouldBe "2,x"
   }
+  // ── Terminal sanitization of footer column names (CLAUDE.md rule 6) ─────────
+
+  "CSVFormatter.formatContent" should "strip terminal control codes from header column names" in {
+    val name    = "a\u001b]0;pwned\u0007b"
+    val content = FileContent(List(Map(name -> CellValue.I64(1L))), 1L, isPartial = false)
+    val lines   = formatter.formatContent(content, None).split("\r\n")
+    lines(0) shouldBe "a]0;pwnedb"
+    lines(1) shouldBe "1"
+  }
+
+  it should "keep a newline in a header name as a quoted CSV field" in {
+    val content = FileContent(List(Map("a\nb" -> CellValue.I64(1L))), 1L, isPartial = false)
+    formatter.formatContent(content, None) should startWith("\"a\nb\"\r\n")
+  }
+
+  "CSVFormatter.formatSchema" should "strip terminal control codes from column names" in {
+    val schema = ParquetSchema(
+      columns = List(ColumnInfo("x\u001b[2Jy", "INT64", isOptional = false, 0, 0, "SNAPPY")),
+      rowGroupCount = 1L,
+      totalRowCount = 0L
+    )
+    val out = formatter.formatSchema(schema)
+    out should not include "\u001b"
+    out should include("x[2Jy,INT64")
+  }
 end CSVFormatterTest
