@@ -37,6 +37,37 @@ class CommandSupportTest extends CliTestSupport:
     stderr should not include "AKIAIOSFODNN7EXAMPLE"
   }
 
+  it should "strip terminal control codes from the error message" in {
+    val (_, stderr) = captureStderr {
+      CommandSupport.reportError("Err", defaultOpts)(
+        ParqueteerError.SchemaMismatch("/a.parquet", "column 'x\u001b]0;pwned\u0007' missing")
+      )
+    }
+    stderr should not include "\u001b"
+    stderr should not include "\u0007"
+    stderr should include("x]0;pwned")
+  }
+
+  it should "strip terminal control codes from --verbose cause and detail lines" in {
+    val verboseOpts = defaultOpts.copy(verbose = true)
+    val (_, ioErr)  = captureStderr {
+      CommandSupport.reportError("Err", verboseOpts)(
+        ParqueteerError.IOError(new java.io.IOException("bad footer x\u001b[31mred\u0007\rfake"))
+      )
+    }
+    val (_, authErr) = captureStderr {
+      CommandSupport.reportError("Err", verboseOpts)(
+        ParqueteerError.CloudAuthError("Azure", "short", Some("chain x\u001b]0;pwned\u0007\rfake"))
+      )
+    }
+    ioErr should include("[verbose]")
+    ioErr should include("x[31mred")
+    authErr should include("x]0;pwned")
+    (ioErr + authErr) should not include "\u001b"
+    (ioErr + authErr) should not include "\u0007"
+    (ioErr + authErr) should not include "\r"
+  }
+
   it should "print hint when provided" in {
     val (_, stderr) = captureStderr {
       CommandSupport.reportError("Err", defaultOpts, Some("Try --help"))(

@@ -119,4 +119,27 @@ class SchemaReconcilerTest extends AnyFlatSpec with Matchers:
     val result   = SchemaReconciler.describeMismatch(expected, actual)
     result should include("INT32?")
   }
+
+  // #671: a column name read from a footer reaches the error message.
+  "SchemaReconciler.reconcile" should "not let a column name's control codes reach the mismatch message" in {
+    val first  = List(f("id", "INT64"))
+    val second = List(f("id", "INT64"), f("x\u001b[31mred\u0007", "STRING"))
+    val err    =
+      SchemaReconciler.reconcile(Vector(first, second), paths, SchemaMode.Strict).left.toOption.get
+    err shouldBe a[ParqueteerError.SchemaMismatch]
+    err.userMessage should not include "\u001b"
+    err.userMessage should not include "\u0007"
+    err.userMessage should include("x[31mred")
+  }
+
+  // #671: a CR in a column name would return the cursor to the start of the
+  // line and let the rest of the name overwrite the visible error.
+  it should "not let a column name's carriage return reach the mismatch message" in {
+    val first  = List(f("id", "INT64"))
+    val second = List(f("id", "INT64"), f("x\rAll files merged OK", "STRING"))
+    val err    =
+      SchemaReconciler.reconcile(Vector(first, second), paths, SchemaMode.Strict).left.toOption.get
+    err.userMessage should not include "\r"
+    err.userMessage should include("x All files merged OK")
+  }
 end SchemaReconcilerTest

@@ -9,34 +9,54 @@ import scala.util.Try
  * the throwing layer (`Try`) to the result layer (`Either`).
  */
 sealed trait ParqueteerError:
-  def userMessage: String
+
+  /** The message before terminal sanitization; only `userMessage` reads it. */
+  protected def rawMessage: String
+
+  /**
+   * The message shown to the user. Column names, parquet-mr messages and other
+   * footer-derived text end up here, so it goes through
+   * [[ParqueteerError.sanitizeMessage]] once for every variant (#671).
+   */
+  final lazy val userMessage: String = ParqueteerError.sanitizeMessage(rawMessage)
+
   def exitCode: Int
 
 object ParqueteerError:
 
+  /**
+   * Makes error text safe for a terminal: strips control codes (ESC, BEL, C1)
+   * and turns CR into a space, so a CR in a column name can't move the cursor
+   * back and overwrite the visible error. LF and tab stay, because messages use
+   * LF to separate the error from its hint.
+   */
+  def sanitizeMessage(s: String): String =
+    val t = CellValue.sanitizeTerminal(s)
+    if t.indexOf('\r') >= 0 then t.replace('\r', ' ') else t
+
   case class FileNotFound(path: String) extends ParqueteerError:
     val exitCode = 3
 
-    val userMessage =
+    protected def rawMessage: String =
       s"File not found: $path\nCheck the path exists and you have read permission."
 
   case class NoGlobMatch(pattern: String) extends ParqueteerError:
     val exitCode = 3
 
-    val userMessage =
+    protected def rawMessage: String =
       s"No files matched glob pattern: $pattern\nCheck the pattern and that the bucket/directory path is correct."
 
   /** Input schemas can't be combined (strict mismatch, union type conflict, duplicate columns). */
   case class SchemaMismatch(path: String, detail: String) extends ParqueteerError:
     val exitCode = 4
 
-    val userMessage =
+    protected def rawMessage: String =
       s"Schema mismatch at '$path': ${redact(detail)}"
 
   case class FilterParseError(expression: String, message: String) extends ParqueteerError:
     val exitCode = 7
 
-    val userMessage =
+    protected def rawMessage: String =
       s"""Invalid filter expression: "$expression"\n$message\nRun with --help to see supported filter syntax."""
 
   private def redact(s: String): String =
@@ -50,13 +70,13 @@ object ParqueteerError:
       extends ParqueteerError:
     val exitCode = 5
 
-    val userMessage =
+    protected def rawMessage: String =
       s"Cloud authentication failed ($provider): ${redact(message)}\nCheck your credentials and environment variables."
 
   case class InvalidFormat(format: String, message: String) extends ParqueteerError:
     val exitCode = 6
 
-    val userMessage =
+    protected def rawMessage: String =
       s"""Unsupported format: "$format"\n${redact(
           message
         )}\nRun with --help to see supported formats."""
@@ -64,12 +84,12 @@ object ParqueteerError:
   case class IOError(cause: Throwable) extends ParqueteerError:
     val exitCode = 1
 
-    val userMessage =
+    protected def rawMessage: String =
       s"I/O error: ${redact(Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName))}"
 
   case class ParseError(format: String, message: String) extends ParqueteerError:
-    val exitCode    = 2
-    val userMessage = s"Parse error ($format): ${redact(message)}"
+    val exitCode                     = 2
+    protected def rawMessage: String = s"Parse error ($format): ${redact(message)}"
 
   /**
    * A path/URL that isn't a usable storage location: an unsupported scheme
@@ -77,14 +97,14 @@ object ParqueteerError:
    * message already says what is wrong and, where it can, what to use instead.
    */
   case class InvalidLocation(path: String, message: String) extends ParqueteerError:
-    val exitCode    = 10
-    val userMessage = s"Invalid location \"$path\": ${redact(message)}"
+    val exitCode                     = 10
+    protected def rawMessage: String = s"Invalid location \"$path\": ${redact(message)}"
 
   /** The output path already exists; parqueteer never overwrites an existing file. */
   case class OutputExists(path: String) extends ParqueteerError:
     val exitCode = 8
 
-    val userMessage =
+    protected def rawMessage: String =
       s"Output file already exists: $path\nRemove it first or choose a different output path."
 
   /**
@@ -93,8 +113,8 @@ object ParqueteerError:
    * message points the user at the list of supported formats.
    */
   case class UnsupportedOperation(subject: String, message: String) extends ParqueteerError:
-    val exitCode    = 9
-    val userMessage = s"Unsupported operation ($subject): ${redact(message)}"
+    val exitCode                     = 9
+    protected def rawMessage: String = s"Unsupported operation ($subject): ${redact(message)}"
 
   class CloudAuthException(
       val provider: String,
