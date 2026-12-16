@@ -4,6 +4,7 @@ import io.github.yusukensanta.parqueteer.core.models.{CellValue, ReadConfig}
 import io.github.yusukensanta.parqueteer.core.util.{DaemonThreadFactory, RowLimiter}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
+import org.apache.parquet.column.page.PageReadStore
 import org.apache.parquet.filter2.compat.FilterCompat
 import org.apache.parquet.filter2.predicate.SchemaCompatibilityValidator
 import org.apache.parquet.filter2.statisticslevel.StatisticsFilter
@@ -25,6 +26,13 @@ private[repositories] object ParallelRowGroupReader:
   private type Row = Map[String, CellValue]
 
   /**
+   * Decodes one row group: page store, file schema, requested schema, record filter, and the most rows to keep. Tests
+   * pass their own to count the rows decoded.
+   */
+  private[repositories] type Decode =
+    (PageReadStore, MessageType, MessageType, FilterCompat.Filter, Long) => List[Row]
+
+  /**
    * Reads row groups concurrently and returns their rows in file order, cut to `config.maxRows`.
    *
    * With a `recordFilter`, each worker applies it while decoding its row group, the same record-level filter
@@ -39,7 +47,8 @@ private[repositories] object ParallelRowGroupReader:
       fileSchema: MessageType,
       blocks: List[BlockMetaData],
       footerMeta: ParquetMetadata,
-      recordFilter: Option[FilterCompat.Filter] = None
+      recordFilter: Option[FilterCompat.Filter] = None,
+      decode: Decode = ParquetRecordDecoder.decodePageStore(_, _, _, _, _)
   ): (List[Row], Boolean) =
     val requestedSchema = config.columns match
       case Some(cols) if cols.nonEmpty =>
@@ -68,7 +77,8 @@ private[repositories] object ParallelRowGroupReader:
             requestedNames,
             Some(nullRowsAllotted),
             FilterCompat.NOOP,
-            capOf(index)
+            capOf(index),
+            decode
           )
         }
         (RowLimiter.limitList(rows, config.maxRows), false)
@@ -104,7 +114,8 @@ private[repositories] object ParallelRowGroupReader:
             requestedNames,
             None,
             filter,
-            stopAfter.getOrElse(Long.MaxValue)
+            stopAfter.getOrElse(Long.MaxValue),
+            decode
           )
         }
         val hasMore =
@@ -194,7 +205,8 @@ private[repositories] object ParallelRowGroupReader:
       requestedNames: Set[String],
       nullRowsAllotted: Option[AtomicLong],
       recordFilter: FilterCompat.Filter,
-      maxRows: Long
+      maxRows: Long,
+      decode: Decode
   ): List[Row] =
     val colChunks      = block.getColumns.asScala.toList
     val relevantChunks =
@@ -234,7 +246,7 @@ private[repositories] object ParallelRowGroupReader:
           val pageStore = reader.readRowGroup(blockIndex)
           if pageStore == null then List.empty[Row]
           else
-            ParquetRecordDecoder.decodePageStore(
+            decode(
               pageStore,
               fileSchema,
               requestedSchema,

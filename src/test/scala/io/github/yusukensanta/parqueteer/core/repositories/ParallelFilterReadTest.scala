@@ -221,6 +221,36 @@ class ParallelFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPr
     counting.examined.get should be <= (blocks.size * 3L)
   }
 
+  it should "decode an unfiltered read only up to the limit" in {
+    val (conf, path, footer, schema, blocks) = footerOf(multiGroupFile)
+    blocks.size should be > 3
+    val counting = new CountingMatchAll
+    // Decodes as the reader would, with a filter that keeps every row and
+    // counts it in place of the NOOP filter an unfiltered read passes.
+    val countingDecode: ParallelRowGroupReader.Decode = (store, fileSchema, requested, _, cap) =>
+      ParquetRecordDecoder.decodePageStore(
+        store,
+        fileSchema,
+        requested,
+        FilterCompat.get(counting),
+        cap
+      )
+    val limit           = blocks.head.getRowCount + 5L
+    val (rows, hasMore) = ParallelRowGroupReader.read(
+      path,
+      conf,
+      ReadConfig(parallelism = 4, maxRows = Some(limit)),
+      schema,
+      blocks,
+      footer,
+      None,
+      countingDecode
+    )
+    rows.map(_("id")) shouldBe (1L to limit).map(CellValue.I64(_)).toList
+    hasMore shouldBe false
+    counting.examined.get shouldBe limit
+  }
+
   "ParquetRecordDecoder.decodePageStore" should "decode no more rows than its cap" in {
     val (conf, path, footer, schema, _) = footerOf(multiGroupFile)
     val counting                        = new CountingMatchAll
