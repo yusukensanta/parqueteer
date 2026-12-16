@@ -450,4 +450,21 @@ class RowStreamWriterTest extends AnyFlatSpec with Matchers:
     lines(0) shouldBe "a]0;pwnedb"
     lines(1) shouldBe "1"
   }
+
+  // ── Control whitespace in cell values ─────────────────────────────────────────
+
+  "RowStreamWriter Table" should "keep a cell with tab, LF and CR on one aligned row, shown as escapes" in {
+    val row   = Map("v" -> CellValue.Str("a\tb\nc\rd"))
+    val out   = run(OutputFormat.Table, List(row))
+    val lines = out.split("\r?\n").toList
+    out should not include "\t"
+    lines should have size 5
+    lines(3) should include("a\\tb\\nc\\rd")
+    lines.map(_.length).distinct should have size 1
+  }
+
+  "RowStreamWriter CSV" should "keep real line breaks in a quoted cell" in {
+    val row = Map("v" -> CellValue.Str("a\nb"))
+    run(OutputFormat.CSV, List(row)) should include("\"a\nb\"")
+  }
 end RowStreamWriterTest

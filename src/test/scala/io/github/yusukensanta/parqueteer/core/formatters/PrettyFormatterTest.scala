@@ -213,4 +213,19 @@ class PrettyFormatterTest extends AnyFlatSpec with Matchers:
     val meta = FileMetadata(1L, None, None, None, "1", Some("w\u001b[2Jz"))
     f.formatMetadata(meta) should not include "\u001b[2J"
   }
+
+  it should "keep a cell with tab, LF and CR on one aligned row in color mode" in {
+    val c = FileContent(
+      List(Map("v" -> CellValue.Str("a\tb\nc\rd"))),
+      totalRows = 1L,
+      isPartial = false
+    )
+    val out = stripAnsi(new PrettyFormatter(useColors = true).formatContent(c, None))
+    out should not include "\t"
+    out should not include "\r"
+    val lines = out.linesIterator.toList
+    lines(3) should include("a\\tb\\nc\\rd")
+    lines(4) should startWith("└")
+    lines.take(5).map(_.length).distinct should have size 1
+  }
 end PrettyFormatterTest
