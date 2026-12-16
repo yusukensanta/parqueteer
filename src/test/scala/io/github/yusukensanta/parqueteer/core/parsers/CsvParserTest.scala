@@ -51,6 +51,41 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
 
   // ── RFC 4180 compliance: trailing empty field (#126) ─────────────────────
 
+  it should "reject a header that repeats a column name, naming the column" in {
+    val e = the[IllegalArgumentException] thrownBy CsvParser.parse("a,a\n1,2\n")
+    e.getMessage should include("duplicate column name 'a'")
+  }
+
+  it should "reject a duplicate header even when the file has no data rows" in {
+    an[IllegalArgumentException] should be thrownBy CsvParser.parse("id,name,id\n")
+  }
+
+  it should "list every repeated column name once" in {
+    val e = the[IllegalArgumentException] thrownBy CsvParser.parse("a,b,a,b,a,c\n1,2,3,4,5,6\n")
+    e.getMessage should include("'a', 'b'")
+    e.getMessage should not include "'c'"
+  }
+
+  it should "strip control characters from a duplicate column name in the message" in {
+    val e = the[IllegalArgumentException] thrownBy CsvParser.parse("x\u001b[31m,x\u001b[31m\n1,2\n")
+    e.getMessage should not include "\u001b"
+    e.getMessage should include("'x[31m'")
+  }
+
+  it should "map a duplicate header to a ParseError with exit code 2" in {
+    import io.github.yusukensanta.parqueteer.core.models.ParqueteerError
+    import io.github.yusukensanta.parqueteer.core.models.ParqueteerError.toParqueteerError
+    val result = scala.util.Try(CsvParser.parse("a,a\n1,2\n")).toParqueteerError
+    result.left.map(_.exitCode) shouldBe Left(2)
+    result.left.toOption.get shouldBe a[ParqueteerError.ParseError]
+  }
+
+  it should "reject a duplicate header on the streaming path" in {
+    an[IllegalArgumentException] should be thrownBy CsvParser.rowsToMaps(
+      CsvParser.parseRecordsIncremental("a,b,a\n1,2,3\n".linesIterator)
+    )
+  }
+
   it should "accept a data row with a trailing comma when header has one fewer column" in {
     val rows = CsvParser.parse("a,b\n1,2,\n")
     rows should have size 1

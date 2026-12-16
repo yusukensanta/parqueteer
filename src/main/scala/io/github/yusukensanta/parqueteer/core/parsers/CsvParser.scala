@@ -22,7 +22,8 @@ object CsvParser:
   ): Iterator[Map[String, CellValue]] =
     if !records.hasNext then Iterator.empty
     else
-      val headers             = records.next()
+      val headers = records.next()
+      requireUniqueHeaders(headers)
       var trailingCommaWarned = false
       var rowNum              = 1
       records.map { values =>
@@ -46,6 +47,20 @@ object CsvParser:
           }
         )
       }
+
+  /**
+   * A repeated header name would collapse into one map key and silently drop
+   * a column, so reject it once per file. Names come from the input file and
+   * are sanitized before they can reach a terminal.
+   */
+  private def requireUniqueHeaders(headers: Array[String]): Unit =
+    val duplicates = headers.toSeq.diff(headers.toSeq.distinct).distinct
+    if duplicates.nonEmpty then
+      val names = duplicates.map(h => s"'${CellValue.sanitizeInline(h)}'").mkString(", ")
+      val noun  = if duplicates.size == 1 then "name" else "names"
+      throw new IllegalArgumentException(
+        s"CSV header has duplicate column $noun $names; every column needs a unique name"
+      )
 
   /**
    * Parses CSV rows from a line iterator (e.g. `Source.fromFile(path).getLines()`)
