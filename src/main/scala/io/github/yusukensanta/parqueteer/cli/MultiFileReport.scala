@@ -58,20 +58,19 @@ private[cli] object MultiFileReport:
         case _                   => ()
       }
     else
-      val shown = results.filter {
-        case (_, Right((_, code))) => !globalOptions.quiet || code != 0
-        case (_, Left(_))          => !globalOptions.quiet
-      }
-      shown.zipWithIndex.foreach { case ((path, result), i) =>
-        if i > 0 then println()
-        println(s"==> $path <==")
+      // Errors go to stderr in input order, right after their block's
+      // header when there is one, so a terminal shows each under its file.
+      results.foldLeft(false) { case (printedAny, (path, result)) =>
+        val show = result match
+          case Right((_, code)) => !globalOptions.quiet || code != 0
+          case Left(_)          => !globalOptions.quiet
+        if show then
+          if printedAny then println()
+          println(s"==> $path <==")
         result match
-          case Right((text, _)) => println(text)
-          case Left(_)          => ()
-      }
-      results.foreach {
-        case (path, Left(error)) => printError(path, error)
-        case _                   => ()
+          case Right((text, _)) => if show then println(text)
+          case Left(error)      => printError(path, error)
+        printedAny || show
       }
     end if
     exitCodeOf(results.map(_._2.fold(_.exitCode, _._2)))

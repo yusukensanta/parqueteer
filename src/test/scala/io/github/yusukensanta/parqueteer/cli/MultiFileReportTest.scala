@@ -271,6 +271,28 @@ class MultiFileReportTest extends CliTestSupport:
     printed should not include "all good"
   }
 
+  it should "print each error right after its own block header in table mode" in {
+    val buf = new ByteArrayOutputStream()
+    val ps  = new PrintStream(buf, true)
+    val old = System.err
+    System.setErr(ps)
+    try
+      Console.withOut(ps) {
+        MultiFileReport.runMultiFileReport(
+          List("/missing.parquet", "/b.parquet"),
+          OutputFormat.Table,
+          defaultOpts
+        ) {
+          case "/b.parquet" => Right(("b text", 0))
+          case path         => Left(ParqueteerError.FileNotFound(path))
+        }
+      }
+    finally System.setErr(old)
+    val printed = buf.toString
+    printed.indexOf("==> /missing.parquet <==") should be < printed.indexOf("File not found")
+    printed.indexOf("File not found") should be < printed.indexOf("==> /b.parquet <==")
+  }
+
   it should "redact credential material from a per-file error on stderr" in {
     val (_, err) = captureStderr {
       MultiFileReport.runMultiFileReport(
