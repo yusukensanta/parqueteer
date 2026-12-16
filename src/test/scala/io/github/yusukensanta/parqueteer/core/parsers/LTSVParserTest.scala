@@ -79,4 +79,10 @@ class LTSVParserTest extends AnyFlatSpec with Matchers:
     val rows = LTSVParser.parse("z:3\ta:1\tm:2\n")
     rows(0).keys.toList shouldBe List("z", "a", "m")
   }
+
+  it should "keep leading and trailing whitespace in string values" in {
+    val rows = LTSVParser.parse("name:  Alice \tn: 7 \n")
+    rows(0)("name") shouldBe CellValue.Str("  Alice ")
+    rows(0)("n") shouldBe CellValue.I64(7L)
+  }
 end LTSVParserTest
