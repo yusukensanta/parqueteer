@@ -1,4 +1,4 @@
-.PHONY: help install sync-versions clean compile test coverage assembly package run fmt lint check pre-commit setup-dev setup-hooks
+.PHONY: help install sync-versions setup-dev setup-hooks compile test assembly package stage run fmt lint check coverage pre-commit clean clean-all version publish-local ci-test ci-build show-versions show-tasks
 
 # Default target: show help
 .DEFAULT_GOAL := help
@@ -7,12 +7,14 @@
 MISE := $(shell command -v mise 2> /dev/null)
 
 # Colors for output
+RED := \033[0;31m
 BLUE := \033[0;34m
 GREEN := \033[0;32m
 YELLOW := \033[0;33m
 NC := \033[0m # No Color
 
-SCALA_VERSION := 3.10.0
+# Read from build.sbt so the two never drift apart
+SCALA_VERSION := $(shell sed -n 's/^ThisBuild \/ scalaVersion *:= *"\(.*\)"/\1/p' build.sbt)
 
 ##@ General
 
@@ -74,12 +76,12 @@ assembly: sync-versions ## Create fat JAR with all dependencies
 
 package: sync-versions ## Create distribution package (with launch scripts)
 	@echo "$(BLUE)Creating distribution package...$(NC)"
-	sbt universal:packageBin
+	sbt "Universal / packageBin"
 	@echo "$(GREEN)✓$(NC) Package created in: target/universal/"
 
 stage: sync-versions ## Create staged distribution for testing
 	@echo "$(BLUE)Staging distribution...$(NC)"
-	sbt universal:stage
+	sbt "Universal / stage"
 	@echo "$(GREEN)✓$(NC) Staged at: target/universal/stage/"
 	@echo "$(BLUE)ℹ$(NC)  Run: ./target/universal/stage/bin/parqueteer --help"
 
