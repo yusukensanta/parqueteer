@@ -50,16 +50,9 @@ private[repositories] object ParallelRowGroupReader:
 
     recordFilter match
       case None =>
-        val indexed        = blocks.zipWithIndex
-        val selectedBlocks = config.maxRows match
-          case None        => indexed
-          case Some(limit) =>
-            var cumulative = 0L
-            indexed.takeWhile { (block, _) =>
-              if cumulative >= limit then false
-              else
-                cumulative += block.getRowCount; true
-            }
+        val caps             = blocksWithinLimit(blocks.map(_.getRowCount), config.maxRows)
+        val selectedBlocks   = caps.map((index, _) => blocks(index) -> index)
+        val capOf            = caps.toMap
         val nullRowsAllotted = new AtomicLong(
           config.maxRows.getOrElse(Long.MaxValue)
         )
@@ -74,7 +67,8 @@ private[repositories] object ParallelRowGroupReader:
             requestedSchema,
             requestedNames,
             Some(nullRowsAllotted),
-            FilterCompat.NOOP
+            FilterCompat.NOOP,
+            capOf(index)
           )
         }
         (RowLimiter.limitList(rows, config.maxRows), false)
@@ -95,6 +89,8 @@ private[repositories] object ParallelRowGroupReader:
         // is scheduled; once the rows read so far (in file order) exceed the
         // limit, the rest are skipped. One row past the limit is what tells a
         // truncated result from an exact fit, as the sequential peek does.
+        // A row group alone may hold every row needed, so each decodes at
+        // most that many matches.
         val stopAfter = config.maxRows.map(l => if l == Long.MaxValue then l else l + 1)
         val rows      = runInOrder(config, candidates, stopAfter) { (block, index) =>
           readBlock(
@@ -107,7 +103,8 @@ private[repositories] object ParallelRowGroupReader:
             requestedSchema,
             requestedNames,
             None,
-            filter
+            filter,
+            stopAfter.getOrElse(Long.MaxValue)
           )
         }
         val hasMore =
@@ -115,6 +112,26 @@ private[repositories] object ParallelRowGroupReader:
         (RowLimiter.limitList(rows, config.maxRows), hasMore)
     end match
   end read
+
+  /**
+   * The row groups an unfiltered read of at most `maxRows` rows needs, by index, each with the number of rows still
+   * missing when it starts: the most that row group has to decode. Row counts come from the footer.
+   */
+  private[repositories] def blocksWithinLimit(
+      rowCounts: List[Long],
+      maxRows: Option[Long]
+  ): List[(Int, Long)] =
+    maxRows match
+      case None        => rowCounts.indices.map(_ -> Long.MaxValue).toList
+      case Some(limit) =>
+        val out       = List.newBuilder[(Int, Long)]
+        var remaining = limit
+        val it        = rowCounts.iterator.zipWithIndex
+        while remaining > 0 && it.hasNext do
+          val (count, index) = it.next()
+          out += index -> remaining
+          remaining -= count.max(0L).min(remaining)
+        out.result()
 
   // Runs `readOne` for every block on a pool of `config.parallelism` threads
   // and concatenates the results in block order. With `stopAfter`, blocks
@@ -176,7 +193,8 @@ private[repositories] object ParallelRowGroupReader:
       requestedSchema: MessageType,
       requestedNames: Set[String],
       nullRowsAllotted: Option[AtomicLong],
-      recordFilter: FilterCompat.Filter
+      recordFilter: FilterCompat.Filter,
+      maxRows: Long
   ): List[Row] =
     val colChunks      = block.getColumns.asScala.toList
     val relevantChunks =
@@ -220,7 +238,8 @@ private[repositories] object ParallelRowGroupReader:
               pageStore,
               fileSchema,
               requestedSchema,
-              recordFilter
+              recordFilter,
+              maxRows
             )
         }
     end match
