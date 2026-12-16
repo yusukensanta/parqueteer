@@ -61,16 +61,18 @@ private[services] object DataFileReader:
       f: Iterator[Map[String, CellValue]] => A
   ): Try[A] =
     Using(scala.io.Source.fromFile(path, "UTF-8")) { source =>
-      val limited = RowLimiter.limitIterator(source.getLines(), maxRows)
-      f(parseNdjsonLinesIterator(limited))
+      // Limit parsed rows, not raw lines: blank lines are skipped by the parser
+      // and must not count against maxRows. The iterator is lazy, so lines past
+      // the limit are never read or parsed.
+      f(RowLimiter.limitIterator(parseNdjsonLinesIterator(source.getLines()), maxRows))
     }
 
   def withLtsvRows[A](path: String, maxRows: Option[Long])(
       f: Iterator[Map[String, CellValue]] => A
   ): Try[A] =
     Using(scala.io.Source.fromFile(path, "UTF-8")) { source =>
-      val limited = RowLimiter.limitIterator(source.getLines(), maxRows)
-      f(LTSVParser.parseLines(limited))
+      // Limit parsed rows, not raw lines (see withNdjsonRows).
+      f(RowLimiter.limitIterator(LTSVParser.parseLines(source.getLines()), maxRows))
     }
 
   def withCsvRows[A](path: String, maxRows: Option[Long])(

@@ -143,6 +143,18 @@ class DataFileReaderTest extends AnyFlatSpec with Matchers:
     result should have size 2
   }
 
+  it should "count parsed rows, not blank lines, against maxRows" in {
+    val f      = tempFileWithContent(".ndjson", "{\"a\":1}\n\n{\"a\":2}\n  \n{\"a\":3}\n")
+    val result = DataFileReader.withNdjsonRows(f.getAbsolutePath, Some(2L))(_.toList).get
+    result.map(_("a")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
+  }
+
+  it should "not parse lines past maxRows" in {
+    val f      = tempFileWithContent(".ndjson", "{\"a\":1}\n\n{\"a\":2}\nnot json\n")
+    val result = DataFileReader.withNdjsonRows(f.getAbsolutePath, Some(2L))(_.toList)
+    result.get.map(_("a")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
+  }
+
   it should "close the file handle after the callback returns" in {
     val f = tempFileWithContent(".ndjson", "{\"a\":1}\n")
     DataFileReader.withNdjsonRows(f.getAbsolutePath, None)(_.toList).get
@@ -163,6 +175,18 @@ class DataFileReaderTest extends AnyFlatSpec with Matchers:
     val f      = tempFileWithContent(".ltsv", "a:1\na:2\na:3\n")
     val result = DataFileReader.withLtsvRows(f.getAbsolutePath, Some(1L))(_.toList).get
     result should have size 1
+  }
+
+  it should "count parsed rows, not blank lines, against maxRows" in {
+    val f      = tempFileWithContent(".ltsv", "a:1\n\na:2\n  \na:3\n")
+    val result = DataFileReader.withLtsvRows(f.getAbsolutePath, Some(2L))(_.toList).get
+    result.map(_("a")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
+  }
+
+  it should "not parse lines past maxRows" in {
+    val f      = tempFileWithContent(".ltsv", "a:1\n\na:2\nno-separator\n")
+    val result = DataFileReader.withLtsvRows(f.getAbsolutePath, Some(2L))(_.toList)
+    result.get.map(_("a")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
   }
 
   "withCsvRows" should "yield the same rows as readCsvFile" in {
