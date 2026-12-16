@@ -37,6 +37,17 @@ class CommandSupportTest extends CliTestSupport:
     stderr should not include "AKIAIOSFODNN7EXAMPLE"
   }
 
+  it should "strip terminal control codes from the error message" in {
+    val (_, stderr) = captureStderr {
+      CommandSupport.reportError("Err", defaultOpts)(
+        ParqueteerError.SchemaMismatch("/a.parquet", "column 'x\u001b]0;pwned\u0007' missing")
+      )
+    }
+    stderr should not include "\u001b"
+    stderr should not include "\u0007"
+    stderr should include("x]0;pwned")
+  }
+
   it should "print hint when provided" in {
     val (_, stderr) = captureStderr {
       CommandSupport.reportError("Err", defaultOpts, Some("Try --help"))(

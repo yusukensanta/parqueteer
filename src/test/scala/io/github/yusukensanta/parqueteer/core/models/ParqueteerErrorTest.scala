@@ -123,4 +123,39 @@ class ParqueteerErrorTest extends AnyFlatSpec with Matchers:
     err.userMessage should startWith("Invalid location \"ftp://host/f\"")
     err.userMessage should not include "supported formats"
   }
+
+  // ── terminal sanitization (#671) ───────────────────────────────────────────
+  // Footer text (column names, parquet-mr messages) reaches userMessage; it
+  // must not carry ESC/BEL/C1 codes to the terminal.
+
+  private val evil = "col\u001b]0;pwned\u0007\u009b2J\u007f"
+
+  private def assertSanitized(err: ParqueteerError): Unit =
+    val msg = err.userMessage
+    withClue(s"${err.getClass.getSimpleName}: ") {
+      msg.exists(c =>
+        (c < ' ' && c != '\t' && c != '\n' && c != '\r') || c == '\u007f' ||
+          (c >= '\u0080' && c <= '\u009f')
+      ) shouldBe false
+      msg should include("col]0;pwned2J")
+    }
+
+  "userMessage" should "strip terminal control codes from every error variant" in
+    List[ParqueteerError](
+      ParqueteerError.FileNotFound(evil),
+      ParqueteerError.NoGlobMatch(evil),
+      ParqueteerError.SchemaMismatch("/a.parquet", s"missing column $evil"),
+      ParqueteerError.FilterParseError(evil, evil),
+      ParqueteerError.CloudAuthError("S3", evil),
+      ParqueteerError.InvalidFormat(evil, evil),
+      ParqueteerError.IOError(new java.io.IOException(evil)),
+      ParqueteerError.ParseError("data", evil),
+      ParqueteerError.InvalidLocation(evil, evil),
+      ParqueteerError.OutputExists(evil),
+      ParqueteerError.UnsupportedOperation(evil, evil)
+    ).foreach(assertSanitized)
+
+  it should "keep the line breaks that separate a message from its hint" in {
+    ParqueteerError.FileNotFound("/x").userMessage should include("\nCheck the path")
+  }
 end ParqueteerErrorTest
