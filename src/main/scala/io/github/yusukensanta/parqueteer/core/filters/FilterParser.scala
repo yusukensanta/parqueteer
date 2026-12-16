@@ -446,14 +446,17 @@ private class FilterParserImpl(schema: Option[MessageType]):
   ): Either[String, Filter] =
     val c = Col(col)
 
-    // Equality / inequality work for all value types — strings, numbers, bools.
-    def equality(eq: Boolean): Filter = v match
-      case s: String => if eq then c === s else c !== s
+    // Equality / inequality work for all value types — strings, numbers, bools. A string
+    // on a DATE or TIMESTAMP column converts like an ordered literal (see orderedLiteral).
+    def equality(eq: Boolean): Either[String, Filter] = v match
+      case s: String if temporalColumn(col) =>
+        orderedLiteral(col, if eq then "=" else "!=", s).map(equalityFilter(col, eq, _))
+      case s: String => Right(if eq then c === s else c !== s)
       case l: Long   =>
         warnIfDecimalColumn(col, if eq then "=" else "!=", l)
-        if eq then c === l else c !== l
-      case d: Double  => if eq then c === d else c !== d
-      case b: Boolean => if eq then c === b else c !== b
+        Right(if eq then c === l else c !== l)
+      case d: Double  => Right(if eq then c === d else c !== d)
+      case b: Boolean => Right(if eq then c === b else c !== b)
 
     // Ordered comparisons take numbers, or strings, which compare by the column's type
     // (see orderedLiteral); a boolean produces an error naming the operator and value type.
@@ -473,8 +476,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
         )
 
     op match
-      case "="  => Right(equality(eq = true))
-      case "!=" => Right(equality(eq = false))
+      case "="  => equality(eq = true)
+      case "!=" => equality(eq = false)
       case ">"  => numericOnly(">", c > _, c > _)
       case ">=" => numericOnly(">=", c >= _, c >= _)
       case "<"  => numericOnly("<", c < _, c < _)
@@ -651,6 +654,37 @@ private class FilterParserImpl(schema: Option[MessageType]):
           case "<"  => c < v
           case _    => c <= v
 
+  // True when col is a DATE or INT64 TIMESTAMP column, whose string literals orderedLiteral
+  // converts to the stored value; other columns keep comparing a string as BINARY.
+  private def temporalColumn(col: String): Boolean =
+    schema
+      .flatMap(resolveField(_, col))
+      .filter(_.isPrimitive)
+      .map(_.asPrimitiveType())
+      .exists { p =>
+        p.getLogicalTypeAnnotation match
+          case _: LogicalTypeAnnotation.DateLogicalTypeAnnotation      => true
+          case _: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation =>
+            p.getPrimitiveTypeName == PrimitiveTypeName.INT64
+          case _ => false
+      }
+
+  private def equalityFilter(col: String, eq: Boolean, lit: OrderedLiteral): Filter =
+    val c = Col(col)
+    lit match
+      case OrderedLiteral.Text(s)       => if eq then c === s else c !== s
+      case OrderedLiteral.Day(d)        => if eq then c === d else c !== d
+      case OrderedLiteral.Time(v, true) => if eq then c === v else c !== v
+      // No stored value equals a literal finer than the column's unit.
+      case OrderedLiteral.Time(_, false) => if eq then neverMatches(col) else alwaysMatches(col)
+
+  // Typed predicates true for no row and for every row (nulls included, as notEq keeps them).
+  private def neverMatches(col: String): Filter =
+    buildIsNullFilter(col, isNull = true) && buildIsNullFilter(col, isNull = false)
+
+  private def alwaysMatches(col: String): Filter =
+    buildIsNullFilter(col, isNull = true) || buildIsNullFilter(col, isNull = false)
+
   private def compareLiterals(a: OrderedLiteral, b: OrderedLiteral): Int =
     (a, b) match
       case (OrderedLiteral.Text(x), OrderedLiteral.Text(y)) =>
@@ -692,7 +726,9 @@ private class FilterParserImpl(schema: Option[MessageType]):
     val doubles  = values.collect { case d: Double => d }
     val booleans = values.collect { case b: Boolean => b }
 
-    if strings.length == values.length then Right(c.in(strings))
+    if strings.length == values.length && strings.nonEmpty && temporalColumn(col) then
+      buildTemporalIn(col, strings)
+    else if strings.length == values.length then Right(c.in(strings))
     else if longs.length == values.length then
       warnIfDecimalColumnForIn(col)
       Right(c.in(longs))
@@ -717,6 +753,22 @@ private class FilterParserImpl(schema: Option[MessageType]):
       )
 
   end buildIn
+
+  // IN on a DATE or TIMESTAMP column: each literal converts as in an ordered comparison.
+  // A timestamp literal finer than the column's unit can match no value and is dropped.
+  private def buildTemporalIn(col: String, strings: List[String]): Either[String, Filter] =
+    val c = Col(col)
+    strings
+      .foldLeft[Either[String, List[OrderedLiteral]]](Right(Nil)) { (acc, s) =>
+        acc.flatMap(ls => orderedLiteral(col, "IN", s).map(_ :: ls))
+      }
+      .map { lits =>
+        val days  = lits.collect { case OrderedLiteral.Day(d) => d }
+        val times = lits.collect { case OrderedLiteral.Time(v, true) => v }
+        if days.nonEmpty then c.in(days)
+        else if times.nonEmpty then c.in(times)
+        else neverMatches(col)
+      }
 
   private def buildIsNullFilter(col: String, isNull: Boolean): Filter =
     new Filter:
