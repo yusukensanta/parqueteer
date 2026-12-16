@@ -2,10 +2,12 @@ package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.*
 import org.apache.parquet.column.statistics.Statistics
-import org.apache.parquet.format.{PageHeader, PageType, Util}
+import org.apache.parquet.format.{InvalidParquetMetadataException, PageHeader, PageType, Util}
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData
-import org.apache.parquet.io.InputFile
+import org.apache.parquet.internal.column.columnindex.{ColumnIndex, OffsetIndex}
+import org.apache.parquet.io.{InputFile, SeekableInputStream}
+import java.io.IOException
 import scala.util.Try
 
 /**
@@ -19,13 +21,28 @@ private[repositories] object PageInspector:
   def pageIndex(reader: ParquetFileReader, chunk: ColumnChunkMetaData): Option[PageIndexDetail] =
     val column = Try(Option(reader.readColumnIndex(chunk))).toOption.flatten
     val offset = Try(Option(reader.readOffsetIndex(chunk))).toOption.flatten
+    joinIndexes(chunk, column, offset)
+
+  /**
+   * Joins the two indexes per page. The offset index decides the page count
+   * when present; a column index of a different length (a malformed file)
+   * contributes only to the pages it covers instead of failing the read.
+   */
+  private[repositories] def joinIndexes(
+      chunk: ColumnChunkMetaData,
+      column: Option[ColumnIndex],
+      offset: Option[OffsetIndex]
+  ): Option[PageIndexDetail] =
     if column.isEmpty && offset.isEmpty then None
     else
-      val pageCount =
-        offset.map(_.getPageCount).orElse(column.map(_.getNullPages.size)).getOrElse(0)
-      val pages = (0 until pageCount).toList.map { i =>
-        val isNull     = column.map(_.getNullPages.get(i).booleanValue)
-        val (min, max) = column match
+      val columnPages = column.fold(0)(ci =>
+        ci.getNullPages.size.min(ci.getMinValues.size).min(ci.getMaxValues.size)
+      )
+      val pageCount = offset.fold(columnPages)(_.getPageCount)
+      val pages     = (0 until pageCount).toList.map { i =>
+        val ci         = column.filter(_ => i < columnPages)
+        val isNull     = ci.map(_.getNullPages.get(i).booleanValue)
+        val (min, max) = ci match
           case Some(ci) if !isNull.contains(true) =>
             typedMinMax(chunk, ci.getMinValues.get(i), ci.getMaxValues.get(i), nullCount(ci, i))
           case _ => (None, None)
@@ -35,14 +52,14 @@ private[repositories] object PageInspector:
           compressedBytes = offset.map(_.getCompressedPageSize(i)),
           firstRowIndex = offset.map(_.getFirstRowIndex(i)),
           isNullPage = isNull,
-          nullCount = column.flatMap(nullCount(_, i)),
+          nullCount = ci.flatMap(nullCount(_, i)),
           minValue = min,
           maxValue = max
         )
       }
       Some(PageIndexDetail(column.flatMap(c => Option(c.getBoundaryOrder)).map(_.name), pages))
 
-  private def nullCount(ci: org.apache.parquet.internal.column.columnindex.ColumnIndex, i: Int) =
+  private def nullCount(ci: ColumnIndex, i: Int) =
     Option(ci.getNullCounts).filter(_.size > i).map(_.get(i).longValue)
 
   // Reuses the chunk-level min/max formatter by wrapping the page's raw bytes
@@ -75,20 +92,50 @@ private[repositories] object PageInspector:
    */
   def pageHeaders(file: InputFile, chunk: ColumnChunkMetaData): List[PageHeaderDetail] =
     val start = chunk.getStartingPos
-    val end   = start + chunk.getTotalSize
-    val out   = List.newBuilder[PageHeaderDetail]
     val in    = file.newStream()
-    try
-      in.seek(start)
-      var pos = in.getPos
-      while pos < end do
-        val header = Util.readPageHeader(in)
-        val after  = in.getPos
-        out += describe(header, pos, (after - pos).toInt)
-        in.seek(after + header.getCompressed_page_size)
-        pos = in.getPos
+    try walkPageHeaders(in, start, start + chunk.getTotalSize, chunk.getPath.toDotString)
     finally in.close()
+
+  /**
+   * Reads headers from `start` until `end`. The page size comes from the
+   * file, so a negative one, or any step that does not move forward, is a
+   * malformed chunk: reject it rather than loop over the same header forever.
+   */
+  private[repositories] def walkPageHeaders(
+      in: SeekableInputStream,
+      start: Long,
+      end: Long,
+      column: String
+  ): List[PageHeaderDetail] =
+    def malformed(pos: Long, why: String, cause: Throwable = null) =
+      new IOException(
+        s"Malformed page header in column chunk '${CellValue.sanitizeInline(column)}' " +
+          s"at offset $pos: ${CellValue.sanitizeInline(why)}",
+        cause
+      )
+    val out = List.newBuilder[PageHeaderDetail]
+    in.seek(start)
+    var pos = in.getPos
+    while pos < end do
+      // parquet-java validates some header fields itself (a negative
+      // compressed size, for one) and throws an unchecked exception that
+      // names no column; rethrow it with the chunk and offset.
+      val header =
+        try Util.readPageHeader(in)
+        catch
+          case e: InvalidParquetMetadataException =>
+            throw malformed(pos, Option(e.getMessage).getOrElse("invalid page header"), e)
+      val after = in.getPos
+      val size  = header.getCompressed_page_size
+      val next  = after + size
+      if size < 0 || next <= pos then
+        throw malformed(pos, s"compressed page size $size does not move past the header")
+      out += describe(header, pos, (after - pos).toInt)
+      in.seek(next)
+      pos = in.getPos
     out.result()
+
+  end walkPageHeaders
 
   private def describe(h: PageHeader, offset: Long, headerBytes: Int): PageHeaderDetail =
     val base = PageHeaderDetail(
