@@ -74,6 +74,23 @@ class TypeInferrerTest extends AnyFlatSpec with Matchers with ScalaCheckProperty
     TypeInferrer.inferCsvValue("New York") shouldBe CellValue.Str("New York")
   }
 
+  it should "keep leading and trailing whitespace in string values" in {
+    TypeInferrer.inferCsvValue("  padded ") shouldBe CellValue.Str("  padded ")
+    TypeInferrer.inferCsvValue("\thello\t") shouldBe CellValue.Str("\thello\t")
+    // Fallbacks to Str after a typed-looking value: leading zero, -0, bad date
+    TypeInferrer.inferCsvValue(" 007 ") shouldBe CellValue.Str(" 007 ")
+    TypeInferrer.inferCsvValue(" -0") shouldBe CellValue.Str(" -0")
+    TypeInferrer.inferCsvValue(" 2024-02-30 ") shouldBe CellValue.Str(" 2024-02-30 ")
+  }
+
+  it should "still trim for type detection" in {
+    TypeInferrer.inferCsvValue(" 42 ") shouldBe CellValue.I64(42L)
+    TypeInferrer.inferCsvValue(" true ") shouldBe CellValue.Bool(true)
+    TypeInferrer.inferCsvValue(" 3.14 ") shouldBe CellValue.Dec(scala.math.BigDecimal("3.14"))
+    TypeInferrer.inferCsvValue(" 2024-01-15 ") shouldBe
+      CellValue.Date(java.time.LocalDate.of(2024, 1, 15))
+  }
+
   it should "return CellValue.Null for empty or blank string" in {
     TypeInferrer.inferCsvValue("") shouldBe CellValue.Null
     TypeInferrer.inferCsvValue("   ") shouldBe CellValue.Null

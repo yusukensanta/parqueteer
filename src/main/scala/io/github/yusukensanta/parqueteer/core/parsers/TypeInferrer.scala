@@ -20,7 +20,9 @@ object TypeInferrer:
 
   /**
    * Infer a typed CellValue from a raw CSV string. Order: Boolean > Date >
-   * Timestamp > Decimal > Long > String.
+   * Timestamp > Decimal > Long > String. Surrounding whitespace is ignored for
+   * type detection only: a value that stays a string keeps its original text
+   * (RFC 4180 treats spaces as part of the field). An all-blank value is null.
    */
   def inferCsvValue(raw: String): CellValue =
     val s = raw.trim
@@ -28,9 +30,12 @@ object TypeInferrer:
     else if s.equalsIgnoreCase("true") then CellValue.Bool(true)
     else if s.equalsIgnoreCase("false") then CellValue.Bool(false)
     else
-      inferTemporal(s) match
+      val inferred = inferTemporal(s) match
         case Some(temporal) => temporal
         case None           => inferNumeric(s)
+      inferred match
+        case CellValue.Str(_) if s.length != raw.length => CellValue.Str(raw)
+        case other                                      => other
 
   private def inferNumeric(s: String): CellValue =
     if DecimalPattern.matcher(s).matches() then

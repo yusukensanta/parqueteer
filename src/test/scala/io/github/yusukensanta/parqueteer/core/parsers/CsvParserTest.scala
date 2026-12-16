@@ -361,4 +361,11 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
   it should "return no records for empty input" in {
     CsvParser.parseRecordsIncremental(Iterator.empty).toList shouldBe empty
   }
+
+  "CsvParser.parse" should "keep whitespace inside quoted and unquoted string fields" in {
+    val rows = CsvParser.parse("a,b,c\n\"  padded \", plain ,\" 42 \"\n")
+    rows(0)("a") shouldBe CellValue.Str("  padded ")
+    rows(0)("b") shouldBe CellValue.Str(" plain ")
+    rows(0)("c") shouldBe CellValue.I64(42L)
+  }
 end CsvParserTest
