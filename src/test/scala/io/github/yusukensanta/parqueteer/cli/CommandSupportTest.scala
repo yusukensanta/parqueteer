@@ -48,6 +48,25 @@ class CommandSupportTest extends CliTestSupport:
     stderr should include("x]0;pwned")
   }
 
+  it should "strip terminal control codes from --verbose cause and detail lines" in {
+    val verboseOpts = defaultOpts.copy(verbose = true)
+    val (_, ioErr)  = captureStderr {
+      CommandSupport.reportError("Err", verboseOpts)(
+        ParqueteerError.IOError(new java.io.IOException("bad footer x\u001b[31mred\u0007"))
+      )
+    }
+    val (_, authErr) = captureStderr {
+      CommandSupport.reportError("Err", verboseOpts)(
+        ParqueteerError.CloudAuthError("Azure", "short", Some("chain x\u001b]0;pwned\u0007"))
+      )
+    }
+    ioErr should include("[verbose]")
+    ioErr should include("x[31mred")
+    authErr should include("x]0;pwned")
+    (ioErr + authErr) should not include "\u001b"
+    (ioErr + authErr) should not include "\u0007"
+  }
+
   it should "print hint when provided" in {
     val (_, stderr) = captureStderr {
       CommandSupport.reportError("Err", defaultOpts, Some("Try --help"))(
