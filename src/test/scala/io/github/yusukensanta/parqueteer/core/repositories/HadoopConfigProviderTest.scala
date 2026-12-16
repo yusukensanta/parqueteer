@@ -18,6 +18,18 @@ class HadoopConfigProviderTest extends AnyFlatSpec with Matchers:
     result.map(_.getClass) shouldBe Success(classOf[Configuration])
   }
 
+  it should "map file: to the non-checksumming RawLocalFileSystem for a local path" in {
+    val seen = provider().withConfig(LocalPath("/tmp/x.parquet"))(cfg =>
+      Success((cfg.get("fs.file.impl"), cfg.getBoolean("fs.file.impl.disable.cache", false)))
+    )
+    seen shouldBe Success((classOf[org.apache.hadoop.fs.RawLocalFileSystem].getName, true))
+  }
+
+  it should "leave file: at Hadoop's default for a cloud location" in {
+    val conf = HadoopConfigProvider.baseConfiguration(GCSLocation("bucket", "x.parquet"))
+    conf.get("fs.file.impl") shouldBe null
+  }
+
   it should "cache per location key, counting one miss then hits" in {
     val p = provider()
     p.withConfig(LocalPath("/tmp/a.parquet"))(_ => Success(()))

@@ -37,6 +37,52 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     )
   )
 
+  // ── Local checksum files (#661) ──────────────────────────────────────────
+
+  private def crcOf(f: java.io.File): java.io.File =
+    new java.io.File(f.getParentFile, s".${f.getName}.crc")
+
+  private def otherData: List[Map[String, CellValue]] =
+    List.tabulate(50)(i => Map("x" -> CellValue.Str(s"row-$i"), "n" -> CellValue.I32(i)))
+
+  "ParquetRepository local writes" should "leave no .crc file next to the output" taggedAs IntegrationTest in {
+    val out = tempFile()
+    repo.writeContent(LocalPath(out.getAbsolutePath), sampleData, None).isSuccess shouldBe true
+    out.exists() shouldBe true
+    crcOf(out).exists() shouldBe false
+  }
+
+  it should "read a local file whose bytes were replaced after the write" taggedAs IntegrationTest in {
+    val out   = tempFile()
+    val other = tempFile()
+    repo.writeContent(LocalPath(out.getAbsolutePath), sampleData, None).isSuccess shouldBe true
+    repo.writeContent(LocalPath(other.getAbsolutePath), otherData, None).isSuccess shouldBe true
+    Files.copy(other.toPath, out.toPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+
+    val result = new HadoopParquetRepository()
+      .readContent(ParquetFile(LocalPath(out.getAbsolutePath)), ReadConfig())
+    result.map(_.totalRows) shouldBe scala.util.Success(50L)
+  }
+
+  it should "read a local file despite a stale .crc left by another tool" taggedAs IntegrationTest in {
+    val out   = tempFile()
+    val other = tempFile()
+    crcOf(out).deleteOnExit()
+    // Hadoop's checksumming LocalFileSystem writes .<name>.crc next to the file.
+    val fs = org.apache.hadoop.fs.FileSystem.getLocal(new org.apache.hadoop.conf.Configuration())
+    val os = fs.create(new org.apache.hadoop.fs.Path(out.getAbsolutePath))
+    try os.write("stale".getBytes)
+    finally os.close()
+    crcOf(out).exists() shouldBe true
+
+    repo.writeContent(LocalPath(other.getAbsolutePath), otherData, None).isSuccess shouldBe true
+    Files.copy(other.toPath, out.toPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+
+    val result = new HadoopParquetRepository()
+      .readContent(ParquetFile(LocalPath(out.getAbsolutePath)), ReadConfig())
+    result.map(_.totalRows) shouldBe scala.util.Success(50L)
+  }
+
   // ── Compression roundtrips ──────────────────────────────────────────────
 
   "ParquetRepository" should "write and read back data with Snappy compression" taggedAs IntegrationTest in {

@@ -5,6 +5,7 @@ import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.models.ParqueteerError.CloudAuthException
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.RawLocalFileSystem
 import java.nio.file.AccessDeniedException
 import scala.util.{Failure, Success, Try}
 
@@ -100,7 +101,7 @@ private[repositories] class HadoopConfigProvider(
                   )
                 )
             }
-          case None => Success(new Configuration())
+          case None => Success(HadoopConfigProvider.baseConfiguration(effectiveLocation))
         // INVARIANT: cached Configuration must never be mutated after this put.
         // Callers always get a shallow copy (new Configuration(cfg)); mutating the
         // cached original while another thread copies it is not thread-safe.
@@ -126,4 +127,26 @@ private[repositories] class HadoopConfigProvider(
   private def isCloudLocation(location: StorageLocation): Boolean = location match
     case _: S3Location | _: GCSLocation | _: AzureLocation => true
     case _                                                 => false
+end HadoopConfigProvider
+
+private[repositories] object HadoopConfigProvider:
+
+  /**
+   * The Configuration for a location with no cloud credentials. For a local
+   * path, `file:` maps to RawLocalFileSystem instead of the checksumming
+   * LocalFileSystem: the latter writes a hidden `.<name>.crc` next to every
+   * output and verifies it on read, so a file replaced by another tool (or a
+   * stale `.crc` left by one) failed to read with a checksum error. The
+   * FileSystem cache is keyed by scheme, not Configuration, so it is disabled
+   * for `file:`; otherwise a LocalFileSystem cached earlier in the process
+   * would still be returned.
+   */
+  def baseConfiguration(location: StorageLocation): Configuration =
+    val conf = new Configuration()
+    location match
+      case LocalPath(_) =>
+        conf.set("fs.file.impl", classOf[RawLocalFileSystem].getName)
+        conf.setBoolean("fs.file.impl.disable.cache", true)
+      case _ => ()
+    conf
 end HadoopConfigProvider
