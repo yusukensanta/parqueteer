@@ -5,6 +5,9 @@ import io.github.yusukensanta.parqueteer.core.filters.FilterParser
 import io.github.yusukensanta.parqueteer.core.models.*
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
+import org.apache.parquet.column.ColumnReader
+import org.apache.parquet.filter.{RecordFilter, UnboundRecordFilter}
+import org.apache.parquet.filter2.compat.FilterCompat
 import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.util.HadoopInputFile
 import org.scalacheck.{Gen, Shrink}
@@ -12,6 +15,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
@@ -173,5 +177,111 @@ class ParallelFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPr
     )
     rows.map(_("id")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
     hasMore shouldBe true
+  }
+
+  // A record filter that matches every row and counts the rows parquet-mr
+  // tests against it: one per row the reader decodes.
+  final private class CountingMatchAll extends UnboundRecordFilter:
+    val examined = new AtomicLong(0L)
+
+    def bind(readers: java.lang.Iterable[ColumnReader]): RecordFilter =
+      () =>
+        examined.incrementAndGet()
+        true
+
+  private def footerOf(loc: LocalPath) =
+    val conf = new Configuration()
+    val path = new HadoopPath(loc.path)
+    Using.resource(ParquetFileReader.open(HadoopInputFile.fromPath(path, conf))) { r =>
+      (
+        conf,
+        path,
+        r.getFooter,
+        r.getFooter.getFileMetaData.getSchema,
+        r.getFooter.getBlocks.asScala.toList
+      )
+    }
+
+  it should "stop decoding a filtered row group once it has the rows the limit needs" in {
+    val (conf, path, footer, schema, blocks) = footerOf(multiGroupFile)
+    blocks.map(_.getRowCount).min should be > 10L
+    val counting        = new CountingMatchAll
+    val (rows, hasMore) = ParallelRowGroupReader.read(
+      path,
+      conf,
+      ReadConfig(parallelism = 4, maxRows = Some(2L)),
+      schema,
+      blocks,
+      footer,
+      Some(FilterCompat.get(counting))
+    )
+    rows.map(_("id")) shouldBe List(CellValue.I64(1L), CellValue.I64(2L))
+    hasMore shouldBe true
+    // At most limit + 1 rows per row group, not whole row groups.
+    counting.examined.get should be <= (blocks.size * 3L)
+  }
+
+  it should "decode an unfiltered read only up to the limit" in {
+    val (conf, path, footer, schema, blocks) = footerOf(multiGroupFile)
+    blocks.size should be > 3
+    val counting = new CountingMatchAll
+    // Decodes as the reader would, with a filter that keeps every row and
+    // counts it in place of the NOOP filter an unfiltered read passes.
+    val countingDecode: ParallelRowGroupReader.Decode = (store, fileSchema, requested, _, cap) =>
+      ParquetRecordDecoder.decodePageStore(
+        store,
+        fileSchema,
+        requested,
+        FilterCompat.get(counting),
+        cap
+      )
+    val limit           = blocks.head.getRowCount + 5L
+    val (rows, hasMore) = ParallelRowGroupReader.read(
+      path,
+      conf,
+      ReadConfig(parallelism = 4, maxRows = Some(limit)),
+      schema,
+      blocks,
+      footer,
+      None,
+      countingDecode
+    )
+    rows.map(_("id")) shouldBe (1L to limit).map(CellValue.I64(_)).toList
+    hasMore shouldBe false
+    counting.examined.get shouldBe limit
+  }
+
+  "ParquetRecordDecoder.decodePageStore" should "decode no more rows than its cap" in {
+    val (conf, path, footer, schema, _) = footerOf(multiGroupFile)
+    val counting                        = new CountingMatchAll
+    val rows                            = Using.resource(
+      new ParquetFileReader(
+        conf,
+        path,
+        footer,
+        org.apache.parquet.ParquetReadOptions.builder().build()
+      )
+    ) { reader =>
+      ParquetRecordDecoder.decodePageStore(
+        reader.readRowGroup(0),
+        schema,
+        schema,
+        FilterCompat.get(counting),
+        maxRows = 5L
+      )
+    }
+    rows.map(_("id")) shouldBe (1 to 5).map(i => CellValue.I64(i.toLong)).toList
+    counting.examined.get shouldBe 5L
+  }
+
+  "ParallelRowGroupReader.blocksWithinLimit" should "give each needed row group the rows still missing" in {
+    ParallelRowGroupReader.blocksWithinLimit(List(100L, 100L, 100L), Some(150L)) shouldBe
+      List(0 -> 150L, 1 -> 50L)
+    ParallelRowGroupReader.blocksWithinLimit(List(100L, 100L), Some(100L)) shouldBe List(0 -> 100L)
+    ParallelRowGroupReader.blocksWithinLimit(List(0L, 5L, 5L), Some(7L)) shouldBe
+      List(0 -> 7L, 1 -> 7L, 2 -> 2L)
+    ParallelRowGroupReader.blocksWithinLimit(List(100L), Some(0L)) shouldBe Nil
+    ParallelRowGroupReader.blocksWithinLimit(List(3L, 4L), None) shouldBe
+      List(0 -> Long.MaxValue, 1 -> Long.MaxValue)
   }
 end ParallelFilterReadTest
