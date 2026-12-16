@@ -317,7 +317,7 @@ class InspectCommandsTest extends CliTestSupport:
     ) shouldBe 1
   }
 
-  "executeValidateMulti --expect-schema" should "fail (exit 1) when any matched file breaks the contract" in {
+  "executeValidateMulti --expect-schema" should "exit 4, like single-file validate, when any matched file breaks the contract" in {
     val contract =
       contractFile("""{"columns": [{"name": "id", "dataType": "STRING", "optional": false}]}""")
     val (code, out) = captureStdout {
@@ -328,7 +328,7 @@ class InspectCommandsTest extends CliTestSupport:
         defaultOpts
       )
     }
-    code shouldBe 1
+    code shouldBe 4
     out should include("does not match")
   }
 

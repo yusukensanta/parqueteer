@@ -439,7 +439,7 @@ Every failure maps to a stable exit code, so scripts and CI jobs can branch on
 | Code | Meaning | Typical cause |
 |------|---------|---------------|
 | `0` | Success | Also: `schema diff` found identical schemas; `validate` found no issues |
-| `1` | Failure / check failed | I/O error; `validate` found issues or an `--assert` check failed; `schema diff` found differences; any file failed in a multi-file (glob) command; output stream broken |
+| `1` | Failure / check failed | I/O error; `validate` found issues or an `--assert` check failed; `schema diff` found differences; files in a multi-file (glob) command failed for different reasons; output stream broken |
 | `2` | Usage or parse error | Invalid flags or arguments; malformed input data (CSV/JSON/NDJSON/LTSV) |
 | `3` | Not found | Input file does not exist; glob pattern matched no files |
 | `4` | Schema mismatch | Input schemas incompatible under `--schema-mode strict`, union type conflict, duplicate column names, or `validate --expect-schema` contract mismatch |
@@ -452,6 +452,12 @@ Every failure maps to a stable exit code, so scripts and CI jobs can branch on
 
 Code `1` is shared by "the check ran and failed" and generic I/O errors; read
 stderr when you need to tell them apart. Codes `2`–`10` are always errors.
+
+A multi-file (glob) `info`, `schema`, `stats`, `metadata`, `count` or `validate`
+exits with the failed files' code when they all share one (`3` when every
+failure is a missing file, `4` when every failure is a contract mismatch), and
+`1` when they fail for different reasons. Each file's error goes to stderr with
+its path, also under `-q`.
 
 ```bash
 parqueteer schema diff expected.parquet actual.parquet --format json > diff.json

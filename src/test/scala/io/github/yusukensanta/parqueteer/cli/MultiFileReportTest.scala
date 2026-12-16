@@ -15,7 +15,7 @@ class MultiFileReportTest extends CliTestSupport:
         List("/a.parquet", "/b.parquet"),
         OutputFormat.Table,
         GlobalOptions()
-      )(path => Right((s"text for $path", true)))
+      )(path => Right((s"text for $path", 0)))
       code shouldBe 0
     }
     val printed = out.toString
@@ -25,16 +25,16 @@ class MultiFileReportTest extends CliTestSupport:
     printed should include("text for /b.parquet")
   }
 
-  it should "return 1 and skip nothing when one file errors" in {
+  it should "return the error's exit code and skip nothing when one file errors" in {
     val code = MultiFileReport.runMultiFileReport(
       List("/a.parquet", "/b.parquet"),
       OutputFormat.Table,
       GlobalOptions()
     ) {
-      case "/a.parquet" => Right(("ok", true))
+      case "/a.parquet" => Right(("ok", 0))
       case path         => Left(ParqueteerError.FileNotFound(path))
     }
-    code shouldBe 1
+    code shouldBe 3
   }
 
   it should "return 1 when a file renders successfully but is marked unsuccessful" in {
@@ -42,7 +42,7 @@ class MultiFileReportTest extends CliTestSupport:
       List("/a.parquet"),
       OutputFormat.Table,
       GlobalOptions()
-    )(_ => Right(("has issues", false)))
+    )(_ => Right(("has issues", 1)))
     code shouldBe 1
   }
 
@@ -53,7 +53,7 @@ class MultiFileReportTest extends CliTestSupport:
         List("/a.parquet", "/b.parquet"),
         OutputFormat.JSON,
         GlobalOptions()
-      )(_ => Right((s"""{"count":42}""", true)))
+      )(_ => Right((s"""{"count":42}""", 0)))
     }
     val parsed = io.circe.parser.parse(out.toString).getOrElse(fail("not valid JSON"))
     parsed.asArray.map(_.size) shouldBe Some(2)
@@ -66,7 +66,7 @@ class MultiFileReportTest extends CliTestSupport:
         List("/a.parquet", "/b.parquet"),
         OutputFormat.JSON,
         GlobalOptions()
-      )(path => Right((s"""{"count":${path.length}}""", true)))
+      )(path => Right((s"""{"count":${path.length}}""", 0)))
     }
     val elements = io.circe.parser
       .parse(out.toString)
@@ -92,7 +92,7 @@ class MultiFileReportTest extends CliTestSupport:
         OutputFormat.JSON,
         GlobalOptions()
       ) {
-        case "/a.parquet" => Right((s"""{"count":1}""", true))
+        case "/a.parquet" => Right((s"""{"count":1}""", 0))
         case path         => Left(ParqueteerError.FileNotFound(path))
       }
     }
@@ -143,7 +143,7 @@ class MultiFileReportTest extends CliTestSupport:
       maxObserved.updateAndGet(prev => prev.max(current))
       Thread.sleep(20)
       inFlight.decrementAndGet()
-      Right((path, true))
+      Right((path, 0))
     }
     code shouldBe 0
     maxObserved.get should be <= 3
@@ -159,9 +159,9 @@ class MultiFileReportTest extends CliTestSupport:
       ) {
         case "/slow.parquet" =>
           Thread.sleep(50)
-          Right(("slow result", true))
+          Right(("slow result", 0))
         case _ =>
-          Right(("fast result", true))
+          Right(("fast result", 0))
       }
     }
     val printed = out.toString
@@ -177,7 +177,7 @@ class MultiFileReportTest extends CliTestSupport:
       GlobalOptions(quiet = true, fileParallelism = 4)
     ) {
       case "/boom.parquet" => throw new RuntimeException("simulated network failure")
-      case path            => Right((path, true))
+      case path            => Right((path, 0))
     }
     code shouldBe 1
   }
@@ -190,8 +190,119 @@ class MultiFileReportTest extends CliTestSupport:
       GlobalOptions(quiet = true, fileParallelism = 1)
     ) { path =>
       order += path
-      Right((path, true))
+      Right((path, 0))
     }
     order.toList shouldBe List("/a.parquet", "/b.parquet", "/c.parquet")
+  }
+  // ── errors under -q and exit codes ──────────────────────────────────────
+
+  it should "print a per-file error to stderr with its path under -q in table mode" in {
+    val out              = new ByteArrayOutputStream()
+    val ((code, _), err) = captureStderr {
+      Console.withOut(new PrintStream(out)) {
+        MultiFileReport.runMultiFileReport(
+          List("/a.parquet", "/missing.parquet"),
+          OutputFormat.Table,
+          quietOpts
+        ) {
+          case "/a.parquet" => Right(("ok text", 0))
+          case path         => Left(ParqueteerError.FileNotFound(path))
+        }
+      } -> ()
+    }
+    code shouldBe 3
+    err should include("/missing.parquet")
+    err should include("File not found")
+    out.toString should not include "ok text"
+  }
+
+  it should "print a per-file error to stderr under -q in JSON mode and keep stdout empty" in {
+    val out              = new ByteArrayOutputStream()
+    val ((code, _), err) = captureStderr {
+      Console.withOut(new PrintStream(out)) {
+        MultiFileReport.runMultiFileReport(
+          List("/a.parquet", "/missing.parquet"),
+          OutputFormat.JSON,
+          quietOpts
+        ) {
+          case "/a.parquet" => Right(("{}", 0))
+          case path         => Left(ParqueteerError.FileNotFound(path))
+        }
+      } -> ()
+    }
+    code shouldBe 3
+    err should include("/missing.parquet")
+    out.toString shouldBe empty
+  }
+
+  it should "also print a per-file error to stderr in JSON mode without -q" in {
+    val out      = new ByteArrayOutputStream()
+    val (_, err) = captureStderr {
+      Console.withOut(new PrintStream(out)) {
+        MultiFileReport.runMultiFileReport(
+          List("/missing.parquet"),
+          OutputFormat.JSON,
+          defaultOpts
+        )(path => Left(ParqueteerError.FileNotFound(path)))
+      }
+    }
+    err should include("/missing.parquet")
+    io.circe.parser.parse(out.toString).isRight shouldBe true
+  }
+
+  it should "still print the report of a file that failed its check under -q" in {
+    val out       = new ByteArrayOutputStream()
+    val (code, _) = captureStderr {
+      Console.withOut(new PrintStream(out)) {
+        MultiFileReport.runMultiFileReport(
+          List("/good.parquet", "/bad.parquet"),
+          OutputFormat.Table,
+          quietOpts
+        ) {
+          case "/good.parquet" => Right(("all good", 0))
+          case _               => Right(("check failed", 4))
+        }
+      }
+    }
+    code shouldBe 4
+    val printed = out.toString
+    printed should include("==> /bad.parquet <==")
+    printed should include("check failed")
+    printed should not include "all good"
+  }
+
+  it should "redact credential material from a per-file error on stderr" in {
+    val (_, err) = captureStderr {
+      MultiFileReport.runMultiFileReport(
+        List("/s.parquet?X-Amz-Signature=SUPERSECRET123"),
+        OutputFormat.Table,
+        quietOpts
+      )(path => Left(ParqueteerError.FileNotFound(path)))
+    }
+    err should not include "SUPERSECRET123"
+  }
+
+  it should "exit with the shared code when every failed file fails the same way" in {
+    MultiFileReport.runMultiFileReport(
+      List("/a.parquet", "/b.parquet", "/c.parquet"),
+      OutputFormat.Table,
+      quietOpts
+    ) {
+      case "/a.parquet" => Right(("ok", 0))
+      case path         => Left(ParqueteerError.SchemaMismatch(path, "differs"))
+    } shouldBe 4
+  }
+
+  it should "exit 1 when failed files fail with different codes" in {
+    captureStderr {
+      MultiFileReport.runMultiFileReport(
+        List("/a.parquet", "/b.parquet"),
+        OutputFormat.Table,
+        quietOpts
+      ) {
+        case "/a.parquet" => Left(ParqueteerError.FileNotFound("/a.parquet"))
+        case _            => Right(("contract mismatch", 4))
+      }
+    }._1 shouldBe 1
   }
 end MultiFileReportTest

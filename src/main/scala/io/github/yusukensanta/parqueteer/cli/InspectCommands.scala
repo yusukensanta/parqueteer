@@ -54,7 +54,7 @@ private[cli] object InspectCommands:
   ): Int =
     import cmd.{format, verbose}
     runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getFileInfo(path).map(file => (formatInfoText(file, format, verbose), true))
+      service.getFileInfo(path).map(file => (formatInfoText(file, format, verbose), 0))
     }
 
   // Shared by executeValidate/executeValidateMulti's --verbose schema
@@ -133,23 +133,32 @@ private[cli] object InspectCommands:
             contract <- cmd.expectSchema.fold(Right(None))(contract =>
               service
                 .checkSchemaContract(path, contract)
-                .map(diff => Some((formatContractResult(path, contract, diff), diff.identical)))
+                .map { diff =>
+                  val code =
+                    if diff.identical then 0
+                    else ParqueteerError.SchemaMismatch(path, s"does not match $contract").exitCode
+                  Some((formatContractResult(path, contract, diff), code))
+                }
             )
             asserted <-
               if cmd.asserts.isEmpty then Right(None)
               else
                 service.getStats(path).map { stats =>
                   val results = cmd.asserts.map(StatsAssertion.evaluate(_, stats))
-                  Some((formatAssertResults(results), results.forall(_.ok)))
+                  Some((formatAssertResults(results), if results.forall(_.ok) then 0 else 1))
                 }
           yield
+            // Contract before assertions, as in executeValidate.
             val checks = List(contract, asserted).flatten
-            ((validText :: checks.map(_._1)).mkString("\n"), checks.forall(_._2))
+            (
+              (validText :: checks.map(_._1)).mkString("\n"),
+              checks.map(_._2).find(_ != 0).getOrElse(0)
+            )
         else
           Right(
             (
               (s"✗ File $path has issues:" :: result.issues.map(i => s"  - $i")).mkString("\n"),
-              false
+              1
             )
           )
       }
@@ -216,7 +225,7 @@ private[cli] object InspectCommands:
       globalOptions: GlobalOptions
   ): Int =
     runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getFileInfo(path).map(file => (formatSchemaText(file, format, detail), true))
+      service.getFileInfo(path).map(file => (formatSchemaText(file, format, detail), 0))
     }
 
   private[cli] def executeSchemaDiff(
@@ -268,7 +277,7 @@ private[cli] object InspectCommands:
   ): Int =
     import cmd.format
     runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getStats(path).map(stats => (formatStatsText(stats, format), true))
+      service.getStats(path).map(stats => (formatStatsText(stats, format), 0))
     }
 
   private[cli] def formatMetadataText(report: ParquetMetadataReport, format: OutputFormat): String =
@@ -297,7 +306,7 @@ private[cli] object InspectCommands:
   ): Int =
     import cmd.{format, options}
     runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getDetailedMetadata(path, options).map(r => (formatMetadataText(r, format), true))
+      service.getDetailedMetadata(path, options).map(r => (formatMetadataText(r, format), 0))
     }
 
   private[cli] def formatCountText(count: Long, format: OutputFormat): String =
@@ -330,7 +339,7 @@ private[cli] object InspectCommands:
     runMultiFileReport(paths, format, globalOptions) { path =>
       service.getFileInfo(path).map { file =>
         val count = file.schema.fold(0L)(_.totalRowCount)
-        (formatCountText(count, format), true)
+        (formatCountText(count, format), 0)
       }
     }
 end InspectCommands
