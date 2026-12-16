@@ -698,6 +698,94 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     result.left.map(_.exitCode) shouldBe Left(7)
   }
 
+  // ── A column the schema does not have ─────────────────────────────────────
+  // parquet-mr reads a column missing from the file as all-null, so without this check
+  // "agee > 5" silently matched no row and "agee != 5" every row.
+  private val ageSchema =
+    schema("age" -> PrimitiveTypeName.INT32, "name" -> PrimitiveTypeName.BINARY)
+
+  private def missingColumnError(expr: String, s: MessageType = ageSchema): String =
+    FilterParser.parseWithSchema(expr, s) match
+      case Left(e)  => e.message
+      case Right(_) => fail(s"expected '$expr' to be rejected")
+
+  "parseWithSchema on a column the schema does not have" should "reject every operator" in {
+    val exprs = List(
+      "agee = 5",
+      "agee != 5",
+      "agee > 5",
+      "agee >= 5",
+      "agee < 5",
+      "agee <= 5",
+      """agee = "x"""",
+      "agee = true",
+      """agee > "2026-01-01"""",
+      "agee IN (1, 2)",
+      """agee IN ("a", "b")""",
+      "agee BETWEEN 1 AND 5",
+      """agee BETWEEN "a" AND "b"""",
+      "agee IS NULL",
+      "agee IS NOT NULL",
+      """agee LIKE "a%"""",
+      """agee NOT LIKE "a%""""
+    )
+    exprs.foreach { expr =>
+      withClue(expr) {
+        missingColumnError(expr) should include("column 'agee' not found in schema")
+      }
+    }
+  }
+
+  it should "reject it inside AND, OR, NOT and parentheses" in
+    List(
+      "age > 1 AND agee > 5",
+      "agee > 5 OR age > 1",
+      "NOT agee = 5",
+      "(age > 1 AND (agee != 5))"
+    ).foreach { expr =>
+      withClue(expr) {
+        missingColumnError(expr) should include("column 'agee' not found in schema")
+      }
+    }
+
+  it should "reject a missing nested leaf and a path through a primitive" in {
+    missingColumnError("""address.cty = "T"""", nestedSchema) should include(
+      "column 'address.cty' not found in schema"
+    )
+    missingColumnError("address.zip.x > 1", nestedSchema) should include(
+      "column 'address.zip.x' not found in schema"
+    )
+    missingColumnError("addr.city IN (1)", nestedSchema) should include(
+      "column 'addr.city' not found in schema"
+    )
+  }
+
+  it should "exit with the invalid-filter code 7" in {
+    FilterParser.parseWithSchema("agee > 5", ageSchema).left.map(_.exitCode) shouldBe Left(7)
+  }
+
+  it should "still accept the columns the schema has" in {
+    List(
+      "age = 5",
+      "age != 5",
+      "age > 5",
+      "age IN (1, 2)",
+      "age BETWEEN 1 AND 5",
+      "age IS NULL",
+      """name LIKE "a%"""",
+      """name > "m"""",
+      "age > 1 AND NOT name = \"x\""
+    ).foreach { expr =>
+      withClue(expr)(FilterParser.parseWithSchema(expr, ageSchema) shouldBe a[Right[?, ?]])
+    }
+    FilterParser.parseWithSchema("address.geo.lat > 1.5", nestedSchema) shouldBe a[Right[?, ?]]
+  }
+
+  "parse without a schema" should "not check that columns exist" in {
+    FilterParser.parse("agee > 5") shouldBe a[Right[?, ?]]
+    FilterParser.parse("agee IS NULL") shouldBe a[Right[?, ?]]
+  }
+
   "ParqueteerError.FilterParseException" should "route to FilterParseError via toParqueteerError" in {
     import io.github.yusukensanta.parqueteer.core.models.ParqueteerError
     import io.github.yusukensanta.parqueteer.core.models.ParqueteerError.toParqueteerError
