@@ -1,5 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.models
 
+import java.util.Locale
+
 /** Row-oriented text formats parqueteer can read and write to parquet. */
 enum InputFormat(val name: String):
   case Json   extends InputFormat("json")
@@ -17,7 +19,7 @@ enum InputFormat(val name: String):
 object InputFormat:
 
   def fromString(s: String): Option[InputFormat] =
-    values.find(_.name == s.toLowerCase)
+    values.find(_.name == s.toLowerCase(Locale.ROOT))
 
   /** Pattern-match helper: `case InputFormat.FromName(fmt) => ...` on a file extension. */
   object FromName:

@@ -5,6 +5,7 @@ import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType,
 import org.apache.parquet.schema.LogicalTypeAnnotation.*
 import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
+import java.util.Locale
 
 /**
  * Translates parquet-java schema types (annotations, groups, the whole tree)
@@ -38,7 +39,7 @@ private[repositories] object SchemaTypeReader:
       case _: MapKeyValueTypeAnnotation => LogicalTypeDetail("MAP_KEY_VALUE")
       case other                        =>
         LogicalTypeDetail(
-          other.getClass.getSimpleName.stripSuffix("LogicalTypeAnnotation").toUpperCase
+          other.getClass.getSimpleName.stripSuffix("LogicalTypeAnnotation").toUpperCase(Locale.ROOT)
         )
 
   private def logicalOf(t: Type): Option[LogicalTypeDetail] =

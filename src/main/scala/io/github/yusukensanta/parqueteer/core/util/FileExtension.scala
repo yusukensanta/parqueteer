@@ -1,5 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.util
 
+import java.util.Locale
+
 object FileExtension:
 
   /**
@@ -18,4 +20,4 @@ object FileExtension:
     val fn  = noQuery.substring(noQuery.lastIndexOf('/') + 1)
     val dot = fn.lastIndexOf('.')
     if dot <= 0 || dot == fn.length - 1 then "unknown"
-    else fn.substring(dot + 1).toLowerCase
+    else fn.substring(dot + 1).toLowerCase(Locale.ROOT)

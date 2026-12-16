@@ -6,6 +6,7 @@ import io.circe.generic.semiauto.deriveEncoder
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import java.nio.file.{Files, Path, Paths}
 import scala.util.{Success, Try}
+import java.util.Locale
 
 case class AppConfig(
     cloud: CloudConfig = CloudConfig(),
@@ -70,7 +71,7 @@ object AppConfig:
   private def normalizeKeys(cursor: ACursor): ACursor =
     cursor.withFocus(_.mapObject { obj =>
       JsonObject.fromIterable(obj.toIterable.map { case (k, v) =>
-        snakeToCamelRe.replaceAllIn(k, m => m.group(1).toUpperCase) -> v
+        snakeToCamelRe.replaceAllIn(k, m => m.group(1).toUpperCase(Locale.ROOT)) -> v
       })
     })
 

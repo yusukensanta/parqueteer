@@ -6,6 +6,7 @@ import io.github.yusukensanta.parqueteer.core.util.{FileExtension, RowBudget}
 import CommandSupport.*
 import DryRunReport.{detail, field}
 import StreamingOutput.*
+import java.util.Locale
 
 /** Handlers for the commands that produce a file: write, convert, merge. */
 private[cli] object WriteCommands:
@@ -26,7 +27,8 @@ private[cli] object WriteCommands:
     )
 
   // CLI spelling of a codec in dry-run output (e.g. "snappy", "uncompressed").
-  private def codec(compression: CompressionType): String = compression.toString.toLowerCase
+  private def codec(compression: CompressionType): String =
+    compression.toString.toLowerCase(Locale.ROOT)
 
   // Loads `--schema` before any input is read, so a missing or malformed
   // contract fails fast — dry runs included.
@@ -209,7 +211,10 @@ private[cli] object WriteCommands:
           val schemaLines = file.schema.toList.flatMap { s =>
             List(field("Rows", s.totalRowCount), field("Columns", s.columns.size)) ++
               s.columns.headOption.map(c =>
-                field("Compression", s"${c.compressionType.toLowerCase} → ${codec(compression)}")
+                field(
+                  "Compression",
+                  s"${c.compressionType.toLowerCase(Locale.ROOT)} → ${codec(compression)}"
+                )
               )
           }
           DryRunReport(
@@ -225,6 +230,7 @@ private[cli] object WriteCommands:
           field("Compression", s"${codec(compression)} (output)")
         )
       ).print()
+    end if
 
   end runConvertDryRun
 

@@ -14,6 +14,7 @@ import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.Type.Repetition
 import scala.jdk.CollectionConverters.*
 import org.apache.parquet.example.data.Group
+import java.util.Locale
 
 private[repositories] object ParquetWriteOps:
   private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
@@ -65,7 +66,7 @@ private[repositories] object ParquetWriteOps:
     import CellValue.*
     def mismatch: Nothing =
       throw new IllegalArgumentException(
-        s"Column '$key': cannot write ${value.getClass.getSimpleName.toLowerCase} value " +
+        s"Column '$key': cannot write ${value.getClass.getSimpleName.toLowerCase(Locale.ROOT)} value " +
           s"'${value.display}' to a ${FooterReader.logicalTypeName(field.getPrimitiveTypeName, field.getLogicalTypeAnnotation)} column"
       )
     def parsed[A](text: String)(f: String => A): A =
@@ -115,7 +116,7 @@ private[repositories] object ParquetWriteOps:
             value match
               case Bool(_)   => value
               case Str(text) =>
-                text.trim.toLowerCase match
+                text.trim.toLowerCase(Locale.ROOT) match
                   case "true"  => Bool(true)
                   case "false" => Bool(false)
                   case _       => mismatch
@@ -202,7 +203,7 @@ private[repositories] object ParquetWriteOps:
             else if ParquetSchemaBuilder.isPlainStruct(groupType) then "STRUCT"
             else "nested"
           throw new IllegalArgumentException(
-            s"Column '$key': cannot write ${rawValue.getClass.getSimpleName.toLowerCase} value " +
+            s"Column '$key': cannot write ${rawValue.getClass.getSimpleName.toLowerCase(Locale.ROOT)} value " +
               s"'${rawValue.display}' to a $kind column"
           )
     end if
@@ -376,7 +377,7 @@ private[repositories] object ParquetWriteOps:
       case CellValue.Bool(b)                      => group.add(fieldIndex, b)
       case CellValue.Struct(_) | CellValue.Arr(_) =>
         throw new IllegalArgumentException(
-          s"Column '$key': cannot write ${value.getClass.getSimpleName.toLowerCase} value " +
+          s"Column '$key': cannot write ${value.getClass.getSimpleName.toLowerCase(Locale.ROOT)} value " +
             s"'${value.display}' to a ${FooterReader.logicalTypeName(fieldType.getPrimitiveTypeName, fieldType.getLogicalTypeAnnotation)} column"
         )
       case CellValue.Date(d) =>

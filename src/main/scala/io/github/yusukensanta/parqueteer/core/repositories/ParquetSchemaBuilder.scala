@@ -11,6 +11,7 @@ import org.apache.parquet.schema.{
 }
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import scala.jdk.CollectionConverters.*
+import java.util.Locale
 
 private[repositories] object ParquetSchemaBuilder:
   private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
@@ -45,7 +46,7 @@ private[repositories] object ParquetSchemaBuilder:
       val repetition =
         if col.isOptional then Type.Repetition.OPTIONAL
         else Type.Repetition.REQUIRED
-      val upper = col.dataType.trim.toUpperCase
+      val upper = col.dataType.trim.toUpperCase(Locale.ROOT)
       if upper.startsWith(NestedType.Struct) || upper.startsWith(NestedType.List) then
         val expr = NestedType
           .parse(col.dataType)
@@ -294,7 +295,7 @@ private[repositories] object ParquetSchemaBuilder:
     case Seq(element: Option[Inferred])
 
   private def kindName(t: Inferred): String = t match
-    case Inferred.Prim(rank, _, _) => rank.toString.toUpperCase
+    case Inferred.Prim(rank, _, _) => rank.toString.toUpperCase(Locale.ROOT)
     case Inferred.Obj(_)           => "object"
     case Inferred.Seq(_)           => "array"
 
@@ -442,7 +443,7 @@ private[repositories] object ParquetSchemaBuilder:
   private def mapDeclaredType(
       dataType: String
   ): (PrimitiveTypeName, Option[LogicalTypeAnnotation], Option[Int]) =
-    dataType.toUpperCase match
+    dataType.toUpperCase(Locale.ROOT) match
       case "INT32" | "INT"                  => (PrimitiveTypeName.INT32, None, None)
       case "INT64" | "LONG"                 => (PrimitiveTypeName.INT64, None, None)
       case "DOUBLE"                         => (PrimitiveTypeName.DOUBLE, None, None)
