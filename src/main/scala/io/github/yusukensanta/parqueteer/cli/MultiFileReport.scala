@@ -12,21 +12,29 @@ import java.util.concurrent.Executors
 private[cli] object MultiFileReport:
 
   /**
-   * Runs `renderOne` once per matched path. Table mode prints each file's
-   * rendered text as its own `==> path <==` block; JSON mode re-parses each
-   * file's already-rendered JSON text into one combined array (a file that
-   * failed to read contributes an {file, error} element instead). Exit code
-   * is 0 only if every file's renderOne result is (text, true).
+   * Runs `renderOne` once per matched path. `renderOne` returns the file's
+   * rendered text and its exit code (0 when the file passed). Table mode
+   * prints each file's text as its own `==> path <==` block; JSON mode
+   * re-parses each file's already-rendered JSON text into one combined array
+   * (a file that failed to read contributes an {path, status, error} element
+   * instead).
+   *
+   * Per-file errors (a Left) always go to stderr with their path, with or
+   * without `-q`, like the single-file commands. Under `-q` stdout carries
+   * only the table blocks of files that failed their check (non-zero code),
+   * as single-file `validate` prints its failures under `-q`.
+   *
+   * Exit code: see [[exitCodeOf]].
    */
   private[cli] def runMultiFileReport(
       paths: List[String],
       format: OutputFormat,
       globalOptions: GlobalOptions
-  )(renderOne: String => Either[ParqueteerError, (String, Boolean)]): Int =
+  )(renderOne: String => Either[ParqueteerError, (String, Int)]): Int =
     val results = fetchBounded(paths, globalOptions.fileParallelism)(renderOne)
 
-    if !globalOptions.quiet then
-      if format == OutputFormat.JSON then
+    if format == OutputFormat.JSON then
+      if !globalOptions.quiet then
         val elements = results.map {
           case (path, Right((json, _))) =>
             val parsed =
@@ -45,22 +53,44 @@ private[cli] object MultiFileReport:
             )
         }
         println(Json.arr(elements*).spaces2)
-      else
-        results.zipWithIndex.foreach { case ((path, result), i) =>
-          if i > 0 then println()
+      results.foreach {
+        case (path, Left(error)) => printError(path, error)
+        case _                   => ()
+      }
+    else
+      // Errors go to stderr in input order, right after their block's
+      // header when there is one, so a terminal shows each under its file.
+      results.foldLeft(false) { case (printedAny, (path, result)) =>
+        val show = result match
+          case Right((_, code)) => !globalOptions.quiet || code != 0
+          case Left(_)          => !globalOptions.quiet
+        if show then
+          if printedAny then println()
           println(s"==> $path <==")
-          result match
-            case Right((text, _)) => println(text)
-            case Left(error)      =>
-              System.err.println(s"Error: ${CredentialRedactor.redact(error.userMessage)}")
-        }
-    val allOk = results.forall {
-      case (_, Right((_, ok))) => ok
-      case (_, Left(_))        => false
-    }
-    if allOk then 0 else 1
+        result match
+          case Right((text, _)) => if show then println(text)
+          case Left(error)      => printError(path, error)
+        printedAny || show
+      }
+    end if
+    exitCodeOf(results.map(_._2.fold(_.exitCode, _._2)))
 
   end runMultiFileReport
+
+  private def printError(path: String, error: ParqueteerError): Unit =
+    System.err.println(CredentialRedactor.redact(s"Error: $path: ${error.userMessage}"))
+
+  /**
+   * The exit code of a multi-file report from each file's code: 0 when every
+   * file passed; the failed files' code when they all share one (e.g. 3 when
+   * every failure is a missing file, 4 for contract mismatches); otherwise 1,
+   * since no single specific code describes mixed failures.
+   */
+  private[cli] def exitCodeOf(codes: List[Int]): Int =
+    codes.filter(_ != 0).distinct match
+      case Nil        => 0
+      case List(code) => code
+      case _          => 1
 
   /**
    * Fetches each path's render result with at most `parallelism` files
@@ -76,8 +106,8 @@ private[cli] object MultiFileReport:
       paths: List[String],
       parallelism: Int
   )(
-      renderOne: String => Either[ParqueteerError, (String, Boolean)]
-  ): List[(String, Either[ParqueteerError, (String, Boolean)])] =
+      renderOne: String => Either[ParqueteerError, (String, Int)]
+  ): List[(String, Either[ParqueteerError, (String, Int)])] =
     if paths.size <= 1 || parallelism <= 1 then paths.map(p => p -> renderOne(p))
     else
       val pool = Executors.newFixedThreadPool(
