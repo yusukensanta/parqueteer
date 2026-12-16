@@ -920,6 +920,22 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
     ex.getMessage should include("requires a numeric value")
   }
 
+  it should "fail a read filtering on a column the file does not have" taggedAs IntegrationTest in {
+    val loc = LocalPath(tempFile().getAbsolutePath)
+    repo.writeContent(loc, sampleData, None).get // columns: id, name, score
+
+    // parquet-mr reads a missing column as all-null: "scroe != 5" used to return every row.
+    List(1, 2).foreach { parallelism =>
+      withClue(s"parallelism=$parallelism") {
+        val config = ReadConfig(filter = Some("scroe != 5"), parallelism = parallelism)
+        val result = repo.readContent(ParquetFile(loc), config)
+        result.isFailure shouldBe true
+        result.failed.get shouldBe a[ParqueteerError.FilterParseException]
+        result.failed.get.getMessage should include("column 'scroe' not found in schema")
+      }
+    }
+  }
+
   it should "filter DATE, TIMESTAMP and string columns by range" taggedAs IntegrationTest in {
     val loc  = LocalPath(tempFile().getAbsolutePath)
     val rows = (1 to 5).toList.map { i =>

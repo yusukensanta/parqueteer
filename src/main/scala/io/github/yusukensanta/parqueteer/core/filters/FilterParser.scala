@@ -231,7 +231,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case other       => Left(s"Filter parse error: unexpected token '$other'")
 
   private def parseAtom(): Either[String, Filter] =
-    parseColumnName().flatMap { col =>
+    parseColumnName().flatMap(requireColumn).flatMap { col =>
       peek match
         case Token.Kw("BETWEEN")                       => parseBetween(col)
         case Token.Kw("IN")                            => parseIn(col)
@@ -255,6 +255,15 @@ private class FilterParserImpl(schema: Option[MessageType]):
             s"Filter parse error: expected operator after column '$col', got '$other'"
           )
     }
+
+  // Every operator resolves its column here, once. parquet-mr reads a column the file does
+  // not have as all-null, so without this check a misspelt column would silently match no
+  // row ("agee > 5") or every row ("agee != 5"). Without a schema nothing is checked.
+  private def requireColumn(col: String): Either[String, String] =
+    schema match
+      case Some(s) if resolveField(s, col).isEmpty =>
+        Left(s"Filter parse error: column '$col' not found in schema")
+      case _ => Right(col)
 
   private def parseColumnName(): Either[String, String] =
     peek match
@@ -341,28 +350,19 @@ private class FilterParserImpl(schema: Option[MessageType]):
     else true
     if peek == Token.Kw("NULL") then
       advance()
-      // When schema is available, validate column existence and type at parse
-      // time to fail fast rather than defaulting to BINARY and throwing at read
-      // time with a cryptic Parquet internal type-mismatch error.
-      schema match
-        case Some(s) =>
-          resolveField(s, col) match
-            case None =>
-              Left(
-                s"Filter parse error: column '$col' not found in schema for IS NULL predicate"
-              )
-            case Some(f) if !f.isPrimitive =>
-              // A group has no column chunk of its own, so no Parquet predicate can test it.
-              // Its leaves can be tested: a leaf under a null optional group reads as null.
-              // The leaf name comes from the file's footer, so it is sanitized for the terminal.
-              val hint = firstStructLeaf(f)
-                .map(CellValue.sanitizeInline)
-                .fold("")(leaf =>
-                  s"; test one of its leaf fields instead, e.g. '$col.$leaf IS NULL'"
-                )
-              Left(s"Filter parse error: IS NULL on group column '$col' is not supported$hint")
-            case _ => Right(buildIsNullFilter(col, isNull))
-        case None => Right(buildIsNullFilter(col, isNull))
+      // When schema is available, reject a group column at parse time rather than
+      // defaulting to BINARY and throwing a cryptic Parquet type-mismatch error at read
+      // time. parseAtom has already rejected a column the schema does not have.
+      schema.flatMap(resolveField(_, col)) match
+        case Some(f) if !f.isPrimitive =>
+          // A group has no column chunk of its own, so no Parquet predicate can test it.
+          // Its leaves can be tested: a leaf under a null optional group reads as null.
+          // The leaf name comes from the file's footer, so it is sanitized for the terminal.
+          val hint = firstStructLeaf(f)
+            .map(CellValue.sanitizeInline)
+            .fold("")(leaf => s"; test one of its leaf fields instead, e.g. '$col.$leaf IS NULL'")
+          Left(s"Filter parse error: IS NULL on group column '$col' is not supported$hint")
+        case _ => Right(buildIsNullFilter(col, isNull))
     else
       val after = if hasNot then "IS NOT" else "IS"
       Left(s"Filter parse error: expected NULL after $after, got '$peek'")
@@ -401,30 +401,28 @@ private class FilterParserImpl(schema: Option[MessageType]):
   end parseLike
 
   // LIKE needs a string column: BINARY that is unannotated or annotated STRING, ENUM or JSON.
-  // Without a schema the column is assumed to be one.
+  // Without a schema the column is assumed to be one; parseAtom has already rejected a
+  // column the schema does not have.
   private def checkLikeColumn(col: String, op: String): Either[String, Unit] =
-    schema match
-      case None    => Right(())
-      case Some(s) =>
-        resolveField(s, col) match
-          case None => Left(s"Filter parse error: column '$col' not found in schema for $op")
-          case Some(f) if !f.isPrimitive =>
-            Left(s"Filter parse error: $op on group column '$col' is not supported")
-          case Some(f) =>
-            val p        = f.asPrimitiveType()
-            val ann      = Option(p.getLogicalTypeAnnotation)
-            val isString = p.getPrimitiveTypeName == PrimitiveTypeName.BINARY && ann.forall {
-              case _: LogicalTypeAnnotation.StringLogicalTypeAnnotation => true
-              case _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation   => true
-              case _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation   => true
-              case _                                                    => false
-            }
-            if isString then Right(())
-            else
-              val kind = ann.fold(p.getPrimitiveTypeName.toString)(a =>
-                s"${p.getPrimitiveTypeName} ${CellValue.sanitizeInline(a.toString)}"
-              )
-              Left(s"Filter parse error: $op requires a string column; '$col' is $kind")
+    schema.flatMap(resolveField(_, col)) match
+      case None                      => Right(())
+      case Some(f) if !f.isPrimitive =>
+        Left(s"Filter parse error: $op on group column '$col' is not supported")
+      case Some(f) =>
+        val p        = f.asPrimitiveType()
+        val ann      = Option(p.getLogicalTypeAnnotation)
+        val isString = p.getPrimitiveTypeName == PrimitiveTypeName.BINARY && ann.forall {
+          case _: LogicalTypeAnnotation.StringLogicalTypeAnnotation => true
+          case _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation   => true
+          case _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation   => true
+          case _                                                    => false
+        }
+        if isString then Right(())
+        else
+          val kind = ann.fold(p.getPrimitiveTypeName.toString)(a =>
+            s"${p.getPrimitiveTypeName} ${CellValue.sanitizeInline(a.toString)}"
+          )
+          Left(s"Filter parse error: $op requires a string column; '$col' is $kind")
   end checkLikeColumn
 
   // The non-null test is part of the predicate so that NOT ( ... LIKE ... ) inverts it into
@@ -543,8 +541,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
   private val TemporalFormats =
     "ISO-8601, e.g. 2026-01-31, 2026-01-31T12:00:00 or 2026-01-31T12:00:00Z"
 
-  // Decides from the schema how a string literal compares against col. Without a schema, or
-  // for a column the schema does not have, the literal compares as a string.
+  // Decides from the schema how a string literal compares against col. Without a schema
+  // the literal compares as a string.
   private def orderedLiteral(
       col: String,
       opName: String,
