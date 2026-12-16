@@ -15,15 +15,24 @@ sealed trait ParqueteerError:
 
   /**
    * The message shown to the user. Column names, parquet-mr messages and other
-   * footer-derived text end up here, so control codes (ESC, BEL, C1) are
-   * stripped once for every variant (#671). Line breaks stay: messages use
-   * them to separate the error from its hint.
+   * footer-derived text end up here, so it goes through
+   * [[ParqueteerError.sanitizeMessage]] once for every variant (#671).
    */
-  final lazy val userMessage: String = CellValue.sanitizeTerminal(rawMessage)
+  final lazy val userMessage: String = ParqueteerError.sanitizeMessage(rawMessage)
 
   def exitCode: Int
 
 object ParqueteerError:
+
+  /**
+   * Makes error text safe for a terminal: strips control codes (ESC, BEL, C1)
+   * and turns CR into a space, so a CR in a column name can't move the cursor
+   * back and overwrite the visible error. LF and tab stay, because messages use
+   * LF to separate the error from its hint.
+   */
+  def sanitizeMessage(s: String): String =
+    val t = CellValue.sanitizeTerminal(s)
+    if t.indexOf('\r') >= 0 then t.replace('\r', ' ') else t
 
   case class FileNotFound(path: String) extends ParqueteerError:
     val exitCode = 3

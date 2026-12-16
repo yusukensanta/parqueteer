@@ -19,14 +19,14 @@ private[cli] object CommandSupport:
       error match
         case ParqueteerError.IOError(cause) =>
           System.err.println(
-            s"[verbose] ${CellValue.sanitizeTerminal(CredentialRedactor.redactThrowable(cause))}"
+            s"[verbose] ${ParqueteerError.sanitizeMessage(CredentialRedactor.redactThrowable(cause))}"
           )
           cause.getStackTrace.foreach(f =>
             System.err.println(s"\tat ${CredentialRedactor.redact(f.toString)}")
           )
         case ParqueteerError.CloudAuthError(_, _, Some(detail)) =>
           System.err.println(
-            s"[verbose] ${CellValue.sanitizeTerminal(CredentialRedactor.redact(detail))}"
+            s"[verbose] ${ParqueteerError.sanitizeMessage(CredentialRedactor.redact(detail))}"
           )
         case _ => ()
     error.exitCode

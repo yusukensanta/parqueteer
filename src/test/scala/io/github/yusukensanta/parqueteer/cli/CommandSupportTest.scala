@@ -52,12 +52,12 @@ class CommandSupportTest extends CliTestSupport:
     val verboseOpts = defaultOpts.copy(verbose = true)
     val (_, ioErr)  = captureStderr {
       CommandSupport.reportError("Err", verboseOpts)(
-        ParqueteerError.IOError(new java.io.IOException("bad footer x\u001b[31mred\u0007"))
+        ParqueteerError.IOError(new java.io.IOException("bad footer x\u001b[31mred\u0007\rfake"))
       )
     }
     val (_, authErr) = captureStderr {
       CommandSupport.reportError("Err", verboseOpts)(
-        ParqueteerError.CloudAuthError("Azure", "short", Some("chain x\u001b]0;pwned\u0007"))
+        ParqueteerError.CloudAuthError("Azure", "short", Some("chain x\u001b]0;pwned\u0007\rfake"))
       )
     }
     ioErr should include("[verbose]")
@@ -65,6 +65,7 @@ class CommandSupportTest extends CliTestSupport:
     authErr should include("x]0;pwned")
     (ioErr + authErr) should not include "\u001b"
     (ioErr + authErr) should not include "\u0007"
+    (ioErr + authErr) should not include "\r"
   }
 
   it should "print hint when provided" in {

@@ -128,13 +128,13 @@ class ParqueteerErrorTest extends AnyFlatSpec with Matchers:
   // Footer text (column names, parquet-mr messages) reaches userMessage; it
   // must not carry ESC/BEL/C1 codes to the terminal.
 
-  private val evil = "col\u001b]0;pwned\u0007\u009b2J\u007f"
+  private val evil = "col\u001b]0;pwned\u0007\u009b2J\u007f\rcovered"
 
   private def assertSanitized(err: ParqueteerError): Unit =
     val msg = err.userMessage
     withClue(s"${err.getClass.getSimpleName}: ") {
       msg.exists(c =>
-        (c < ' ' && c != '\t' && c != '\n' && c != '\r') || c == '\u007f' ||
+        (c < ' ' && c != '\t' && c != '\n') || c == '\u007f' ||
           (c >= '\u0080' && c <= '\u009f')
       ) shouldBe false
       msg should include("col]0;pwned2J")
