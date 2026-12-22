@@ -259,6 +259,9 @@ lazy val root = (project in file("."))
         "io.netty" % "netty-transport-native-unix-common" % nettyVersion,
         "io.netty" % "netty-resolver-dns-classes-macos"   % nettyVersion,
         "io.netty" % "netty-resolver-dns-native-macos"    % nettyVersion,
+        "io.netty" % "netty-codec-http3"                  % nettyVersion,
+        "io.netty" % "netty-codec-classes-quic"           % nettyVersion,
+        "io.netty" % "netty-codec-native-quic"            % nettyVersion,
         // Transitive CVE patches
         "org.xerial.snappy" % "snappy-java" % "1.1.10.12", // CVE-2023-43642 + CVE-2023-34455 (fixed in 1.1.10.4)
         "com.nimbusds" % "nimbus-jose-jwt" % "10.11.1", // CVE-2025-53864 — deeply nested JSON DoS (fixed in 10.0.2)
