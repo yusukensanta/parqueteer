@@ -30,6 +30,46 @@ coverageFailOnMinimum      := true
 // S3Client initialization scans via SPI, causing NoClassDefFoundError.
 Test / fork := true
 
+// Security pins for transitive dependencies. Each module is listed in both
+// libraryDependencies (so the generated POM that Trivy scans shows the patched
+// version rather than an older transitive declaration) and dependencyOverrides
+// (so the resolved classpath uses it), from this one list.
+//
+// Jackson: GHSA-72hv-8253-57qq (async parser DoS) fixed in 2.18.6;
+// CVE-2026-54512 + CVE-2026-54513 (HIGH) fixed in 2.18.8;
+// GHSA-mhm7-754m-9p8w + CVE-2026-54515 + CVE-2026-59889 (MEDIUM) fixed in 2.18.9;
+// CVE-2026-68497 + CVE-2026-89407 + CVE-2026-89425 + CVE-2026-91776 + CVE-2026-91777 (HIGH) and
+// CVE-2026-19032 + CVE-2026-83557 (MEDIUM) fixed in 2.18.11 / 2.22.3.
+// jackson-annotations 2.x ships without a patch number; keep all three aligned.
+lazy val jacksonVersion            = "2.22.4"
+lazy val jacksonAnnotationsVersion = "2.22"
+// Guava: gcs-connector excludes it, but other transitive paths still pull it in.
+// CVE-2026-102554 (HIGH) fixed in 33.7.2.
+lazy val guavaVersion = "33.7.2-jre"
+// OpenTelemetry, pulled transitively via google-cloud-storage/gcs-connector.
+// CVE-2026-45292 (MEDIUM, oversized W3C baggage headers) fixed in 1.62.0;
+// CVE-2026-118259 (MEDIUM) fixed in 1.67.0. All modules share
+// opentelemetry-java's lockstep release train and must move together to avoid
+// binary-incompatible api/sdk skew.
+lazy val openTelemetryVersion = "1.67.0"
+
+lazy val securityPins: Seq[ModuleID] = Seq(
+  "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
+  "com.fasterxml.jackson.core" % "jackson-databind"    % jacksonVersion,
+  "com.fasterxml.jackson.core" % "jackson-annotations" % jacksonAnnotationsVersion,
+  "com.google.guava"           % "guava"               % guavaVersion
+) ++ Seq(
+  "opentelemetry-api",
+  "opentelemetry-common",
+  "opentelemetry-context",
+  "opentelemetry-sdk",
+  "opentelemetry-sdk-common",
+  "opentelemetry-sdk-extension-autoconfigure-spi",
+  "opentelemetry-sdk-logs",
+  "opentelemetry-sdk-metrics",
+  "opentelemetry-sdk-trace"
+).map(module => "io.opentelemetry" % module % openTelemetryVersion)
+
 lazy val root = (project in file("."))
   .enablePlugins(JavaAppPackaging, BuildInfoPlugin)
   .settings(
@@ -185,43 +225,8 @@ lazy val root = (project in file("."))
         "org.apache.hadoop" % "hadoop-client-runtime" % hadoopVersion,
 
         // commons-lang3 required by hadoop-aws 3.5.0 S3AUtils at S3AFileSystem.initialize()
-        "org.apache.commons" % "commons-lang3" % "3.21.0",
-
-        // Jackson pinned explicitly so the generated POM (used by Trivy) shows the
-        // patched version rather than Hadoop's older transitive declaration.
-        // CVE-2026-54512 + CVE-2026-54513 (HIGH) fixed in 2.18.8;
-        // GHSA-mhm7-754m-9p8w + CVE-2026-54515 + CVE-2026-59889 (MEDIUM) fixed in 2.18.9;
-        // CVE-2026-68497 + CVE-2026-89407 + CVE-2026-89425 + CVE-2026-91776 + CVE-2026-91777 (HIGH) and
-        // CVE-2026-19032 + CVE-2026-83557 (MEDIUM) fixed in 2.18.11 / 2.22.3;
-        // pinned to the latest release line (2.22.4); jackson-annotations 2.x ships as 2.22.
-        // keep all three jackson-core artifacts aligned to prevent version skew.
-        "com.fasterxml.jackson.core" % "jackson-core"        % "2.22.4",
-        "com.fasterxml.jackson.core" % "jackson-databind"    % "2.22.4",
-        "com.fasterxml.jackson.core" % "jackson-annotations" % "2.22",
-
-        // Guava: gcs-connector excludes it above, but other transitive paths still pull it in.
-        // CVE-2026-102554 (HIGH) fixed in 33.7.2; pinned to the current release.
-        "com.google.guava" % "guava" % "33.7.2-jre",
-
-        // io.opentelemetry.* pulled transitively via google-cloud-storage/gcs-connector.
-        // Declared explicitly (not just in dependencyOverrides below) for the same
-        // reason as Jackson above: the generated POM Trivy scans only lists direct
-        // libraryDependencies entries, not dependencyOverrides, so an override-only
-        // pin is invisible to the scanner even though it's the version actually
-        // resolved on the classpath. CVE-2026-45292 (MEDIUM) fixed in 1.62.0 and
-        // CVE-2026-118259 (MEDIUM) fixed in 1.67.0; pinned to 1.67.0 (current release). All modules share opentelemetry-java's
-        // lockstep release train and must move together to avoid binary-incompatible
-        // api/sdk skew.
-        "io.opentelemetry" % "opentelemetry-api"                             % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-common"                          % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-context"                         % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk"                             % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-common"                      % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-extension-autoconfigure-spi" % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-logs"                        % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-metrics"                     % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-trace"                       % "1.67.0",
-
+        "org.apache.commons" % "commons-lang3" % "3.21.0"
+      ) ++ securityPins ++ Seq(
         // Testing
         "org.scalatest"     %% "scalatest"       % scalatestVersion           % Test,
         "org.scalatestplus" %% "scalacheck-1-19" % scalatestScalacheckVersion % Test
@@ -255,35 +260,10 @@ lazy val root = (project in file("."))
         "io.netty" % "netty-resolver-dns-classes-macos"   % nettyVersion,
         "io.netty" % "netty-resolver-dns-native-macos"    % nettyVersion,
         // Transitive CVE patches
-        "org.xerial.snappy" % "snappy-java" % "1.1.10.12", // CVE-2023-43642 + CVE-2023-34455; 1.1.10.8 is current clean release
-        "com.nimbusds" % "nimbus-jose-jwt" % "10.10", // CVE-2025-53864 — deeply nested JSON DoS (fixed >=10.0.2; 10.9.1 is current)
-        "net.minidev" % "json-smart" % "2.6.0", // CVE-2024-57699 — nested JSON stack exhaustion DoS (nimbus transitive)
-        // GHSA-72hv-8253-57qq (async parser DoS) fixed in 2.18.6;
-        // CVE-2026-54512 + CVE-2026-54513 (HIGH) fixed in 2.18.8;
-        // GHSA-mhm7-754m-9p8w + CVE-2026-54515 + CVE-2026-59889 (MEDIUM) fixed in 2.18.9;
-        // CVE-2026-68497 + CVE-2026-89407 + CVE-2026-89425 + CVE-2026-91776 + CVE-2026-91777 (HIGH) and
-        // CVE-2026-19032 + CVE-2026-83557 (MEDIUM) fixed in 2.18.11 / 2.22.3;
-        // pinned to the latest release line (2.22.4); jackson-annotations 2.x ships as 2.22.
-        // pin all three Jackson artifacts together to prevent version skew.
-        "com.fasterxml.jackson.core" % "jackson-core"        % "2.22.4",
-        "com.fasterxml.jackson.core" % "jackson-databind"    % "2.22.4",
-        "com.fasterxml.jackson.core" % "jackson-annotations" % "2.22",
-        "com.google.guava" % "guava" % "33.7.2-jre", // CVE-2026-102554 (HIGH) fixed in 33.7.2
-        // io.opentelemetry.* pulled transitively via google-cloud-storage/gcs-connector.
-        // CVE-2026-118259 (MEDIUM) fixed in 1.67.0; CVE-2026-45292 (MEDIUM) — unbounded memory allocation parsing oversized W3C
-        // baggage headers; fixed in 1.62.0. Pinned to 1.67.0 (current release);
-        // all modules below share opentelemetry-java's lockstep release train, so they
-        // must move together to avoid binary-incompatible api/sdk skew.
-        "io.opentelemetry" % "opentelemetry-api"                             % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-common"                          % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-context"                         % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk"                             % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-common"                      % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-extension-autoconfigure-spi" % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-logs"                        % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-metrics"                     % "1.67.0",
-        "io.opentelemetry" % "opentelemetry-sdk-trace"                       % "1.67.0"
-      )
+        "org.xerial.snappy" % "snappy-java" % "1.1.10.12", // CVE-2023-43642 + CVE-2023-34455 (fixed in 1.1.10.4)
+        "com.nimbusds" % "nimbus-jose-jwt" % "10.10", // CVE-2025-53864 — deeply nested JSON DoS (fixed in 10.0.2)
+        "net.minidev" % "json-smart" % "2.6.0" // CVE-2024-57699 — nested JSON stack exhaustion DoS (nimbus transitive)
+      ) ++ securityPins
     },
     assembly / assemblyMergeStrategy := {
       case PathList("META-INF", "services", xs*) => MergeStrategy.concat
