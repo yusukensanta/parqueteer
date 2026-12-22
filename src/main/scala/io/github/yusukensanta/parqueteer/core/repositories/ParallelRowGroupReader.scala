@@ -4,6 +4,7 @@ import io.github.yusukensanta.parqueteer.core.models.{CellValue, ReadConfig}
 import io.github.yusukensanta.parqueteer.core.util.{DaemonThreadFactory, RowLimiter}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
+import org.apache.parquet.column.page.PageReadStore
 import org.apache.parquet.filter2.compat.FilterCompat
 import org.apache.parquet.filter2.predicate.SchemaCompatibilityValidator
 import org.apache.parquet.filter2.statisticslevel.StatisticsFilter
@@ -25,6 +26,13 @@ private[repositories] object ParallelRowGroupReader:
   private type Row = Map[String, CellValue]
 
   /**
+   * Decodes one row group: page store, file schema, requested schema, record filter, and the most rows to keep. Tests
+   * pass their own to count the rows decoded.
+   */
+  private[repositories] type Decode =
+    (PageReadStore, MessageType, MessageType, FilterCompat.Filter, Long) => List[Row]
+
+  /**
    * Reads row groups concurrently and returns their rows in file order, cut to `config.maxRows`.
    *
    * With a `recordFilter`, each worker applies it while decoding its row group, the same record-level filter
@@ -39,7 +47,8 @@ private[repositories] object ParallelRowGroupReader:
       fileSchema: MessageType,
       blocks: List[BlockMetaData],
       footerMeta: ParquetMetadata,
-      recordFilter: Option[FilterCompat.Filter] = None
+      recordFilter: Option[FilterCompat.Filter] = None,
+      decode: Decode = ParquetRecordDecoder.decodePageStore(_, _, _, _, _)
   ): (List[Row], Boolean) =
     val requestedSchema = config.columns match
       case Some(cols) if cols.nonEmpty =>
@@ -50,16 +59,9 @@ private[repositories] object ParallelRowGroupReader:
 
     recordFilter match
       case None =>
-        val indexed        = blocks.zipWithIndex
-        val selectedBlocks = config.maxRows match
-          case None        => indexed
-          case Some(limit) =>
-            var cumulative = 0L
-            indexed.takeWhile { (block, _) =>
-              if cumulative >= limit then false
-              else
-                cumulative += block.getRowCount; true
-            }
+        val caps             = blocksWithinLimit(blocks.map(_.getRowCount), config.maxRows)
+        val selectedBlocks   = caps.map((index, _) => blocks(index) -> index)
+        val capOf            = caps.toMap
         val nullRowsAllotted = new AtomicLong(
           config.maxRows.getOrElse(Long.MaxValue)
         )
@@ -74,7 +76,9 @@ private[repositories] object ParallelRowGroupReader:
             requestedSchema,
             requestedNames,
             Some(nullRowsAllotted),
-            FilterCompat.NOOP
+            FilterCompat.NOOP,
+            capOf(index),
+            decode
           )
         }
         (RowLimiter.limitList(rows, config.maxRows), false)
@@ -95,6 +99,8 @@ private[repositories] object ParallelRowGroupReader:
         // is scheduled; once the rows read so far (in file order) exceed the
         // limit, the rest are skipped. One row past the limit is what tells a
         // truncated result from an exact fit, as the sequential peek does.
+        // A row group alone may hold every row needed, so each decodes at
+        // most that many matches.
         val stopAfter = config.maxRows.map(l => if l == Long.MaxValue then l else l + 1)
         val rows      = runInOrder(config, candidates, stopAfter) { (block, index) =>
           readBlock(
@@ -107,7 +113,9 @@ private[repositories] object ParallelRowGroupReader:
             requestedSchema,
             requestedNames,
             None,
-            filter
+            filter,
+            stopAfter.getOrElse(Long.MaxValue),
+            decode
           )
         }
         val hasMore =
@@ -115,6 +123,26 @@ private[repositories] object ParallelRowGroupReader:
         (RowLimiter.limitList(rows, config.maxRows), hasMore)
     end match
   end read
+
+  /**
+   * The row groups an unfiltered read of at most `maxRows` rows needs, by index, each with the number of rows still
+   * missing when it starts: the most that row group has to decode. Row counts come from the footer.
+   */
+  private[repositories] def blocksWithinLimit(
+      rowCounts: List[Long],
+      maxRows: Option[Long]
+  ): List[(Int, Long)] =
+    maxRows match
+      case None        => rowCounts.indices.map(_ -> Long.MaxValue).toList
+      case Some(limit) =>
+        val out       = List.newBuilder[(Int, Long)]
+        var remaining = limit
+        val it        = rowCounts.iterator.zipWithIndex
+        while remaining > 0 && it.hasNext do
+          val (count, index) = it.next()
+          out += index -> remaining
+          remaining -= count.max(0L).min(remaining)
+        out.result()
 
   // Runs `readOne` for every block on a pool of `config.parallelism` threads
   // and concatenates the results in block order. With `stopAfter`, blocks
@@ -176,7 +204,9 @@ private[repositories] object ParallelRowGroupReader:
       requestedSchema: MessageType,
       requestedNames: Set[String],
       nullRowsAllotted: Option[AtomicLong],
-      recordFilter: FilterCompat.Filter
+      recordFilter: FilterCompat.Filter,
+      maxRows: Long,
+      decode: Decode
   ): List[Row] =
     val colChunks      = block.getColumns.asScala.toList
     val relevantChunks =
@@ -216,11 +246,12 @@ private[repositories] object ParallelRowGroupReader:
           val pageStore = reader.readRowGroup(blockIndex)
           if pageStore == null then List.empty[Row]
           else
-            ParquetRecordDecoder.decodePageStore(
+            decode(
               pageStore,
               fileSchema,
               requestedSchema,
-              recordFilter
+              recordFilter,
+              maxRows
             )
         }
     end match

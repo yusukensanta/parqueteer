@@ -326,11 +326,15 @@ private[repositories] object ParquetRecordDecoder:
     if transformer.isEmpty then row
     else row.map { case (k, v) => k -> transformer.get(k).fold(v)(_(v)) }
 
+  /**
+   * Decodes the rows of one row group that pass `recordFilter`, in order, stopping after `maxRows` of them.
+   */
   def decodePageStore(
       pageStore: PageReadStore,
       fileSchema: MessageType,
       requestedSchema: MessageType,
-      recordFilter: FilterCompat.Filter = FilterCompat.NOOP
+      recordFilter: FilterCompat.Filter = FilterCompat.NOOP,
+      maxRows: Long = Long.MaxValue
   ): List[Map[String, CellValue]] =
     val columnIO =
       new ColumnIOFactory().getColumnIO(requestedSchema, fileSchema)
@@ -340,9 +344,14 @@ private[repositories] object ParquetRecordDecoder:
     val rowCount     = pageStore.getRowCount
     val result       = List.newBuilder[Map[String, CellValue]]
     var i            = 0L
-    while i < rowCount do
+    var kept         = 0L
+    // Stop once `maxRows` rows are kept: a caller with a limit needs no more
+    // of this row group, and decoding the rest would only be thrown away.
+    while i < rowCount && kept < maxRows do
       val group = recordReader.read()
-      if group != null then result += decodeGroup(group, requestedSchema)
+      if group != null then
+        result += decodeGroup(group, requestedSchema)
+        kept += 1
       i += 1
     result.result()
 
