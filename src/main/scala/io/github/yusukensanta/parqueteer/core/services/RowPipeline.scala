@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.core.services
 import io.github.yusukensanta.parqueteer.core.models.CellValue
 import io.github.yusukensanta.parqueteer.core.util.DaemonThreadFactory
 import java.util.concurrent.{ArrayBlockingQueue, Executors}
+import scala.annotation.nowarn
 
 /**
  * Feeds `consume` every row of every item in `items`, strictly in item
@@ -47,6 +48,9 @@ object RowPipeline:
       }
     else runPipelined(items, parallelism, queueCapacity)(fetchOne)(consume)
 
+  // E235 warns on catching Throwable. The worker has to: whatever it throws must reach the
+  // consumer as a CrashEvent, or the consumer waits forever.
+  @nowarn("id=E235")
   private def runPipelined[A, E](
       items: List[A],
       parallelism: Int,
