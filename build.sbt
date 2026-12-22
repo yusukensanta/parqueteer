@@ -1,7 +1,7 @@
 ThisBuild / organization := "io.github.yusukensanta"
 // Version managed by sbt-ci-release from git tags
 name                     := "parqueteer"
-ThisBuild / scalaVersion := "3.10.0"
+ThisBuild / scalaVersion := "3.10.1"
 
 // sbt-ci-release configuration
 ThisBuild / versionScheme := Some("early-semver")
@@ -41,17 +41,17 @@ Test / fork := true
 // CVE-2026-68497 + CVE-2026-89407 + CVE-2026-89425 + CVE-2026-91776 + CVE-2026-91777 (HIGH) and
 // CVE-2026-19032 + CVE-2026-83557 (MEDIUM) fixed in 2.18.11 / 2.22.3.
 // jackson-annotations 2.x ships without a patch number; keep all three aligned.
-lazy val jacksonVersion            = "2.22.4"
-lazy val jacksonAnnotationsVersion = "2.22"
+lazy val jacksonVersion            = "2.23.1"
+lazy val jacksonAnnotationsVersion = "2.23"
 // Guava: gcs-connector excludes it, but other transitive paths still pull it in.
 // CVE-2026-102554 (HIGH) fixed in 33.7.2.
-lazy val guavaVersion = "33.7.2-jre"
+lazy val guavaVersion = "33.8.0-jre"
 // OpenTelemetry, pulled transitively via google-cloud-storage/gcs-connector.
 // CVE-2026-45292 (MEDIUM, oversized W3C baggage headers) fixed in 1.62.0;
 // CVE-2026-118259 (MEDIUM) fixed in 1.67.0. All modules share
 // opentelemetry-java's lockstep release train and must move together to avoid
 // binary-incompatible api/sdk skew.
-lazy val openTelemetryVersion = "1.67.0"
+lazy val openTelemetryVersion = "1.69.1"
 
 lazy val securityPins: Seq[ModuleID] = Seq(
   "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
@@ -155,12 +155,12 @@ lazy val root = (project in file("."))
       val slf4jVersion               = "2.0.20"
       val scalatestVersion           = "3.2.20"
       val scalatestScalacheckVersion = "3.2.20.0"
-      val awsSdkVersion              = "2.57.8"
-      val googleCloudStorageVersion  = "2.76.0"
-      val azureStorageVersion        = "12.36.0"
-      val azureIdentityVersion       = "1.19.0"
+      val awsSdkVersion              = "2.61.5"
+      val googleCloudStorageVersion  = "2.82.0"
+      val azureStorageVersion        = "12.37.3"
+      val azureIdentityVersion       = "1.19.1"
       val hadoopVersion              = "3.5.0"
-      val gcsConnectorVersion        = "4.0.9"
+      val gcsConnectorVersion        = "4.0.12"
 
       Seq(
         "com.github.mjakubowski84" %% "parquet4s-core" % parquet4sVersion,
@@ -225,20 +225,20 @@ lazy val root = (project in file("."))
         "org.apache.hadoop" % "hadoop-client-runtime" % hadoopVersion,
 
         // commons-lang3 required by hadoop-aws 3.5.0 S3AUtils at S3AFileSystem.initialize()
-        "org.apache.commons" % "commons-lang3" % "3.21.0"
+        "org.apache.commons" % "commons-lang3" % "3.22.0"
       ) ++ securityPins ++ Seq(
         // Testing
         "org.scalatest"     %% "scalatest"       % scalatestVersion           % Test,
         "org.scalatestplus" %% "scalacheck-1-19" % scalatestScalacheckVersion % Test
       )
     },
-    // Force Netty to 4.2.19.Final across all modules (pinned; free of all known CVEs).
+    // Force one Netty version across all modules (pinned; free of all known CVEs).
     // CVE-2024-47535 fixed 4.1.115.Final; CVE-2025-55163 fixed 4.1.124.Final; CVE-2025-67735 fixed 4.1.129.Final;
     // CVE-2026-33870+33871 fixed 4.1.132.Final; CVE-2026-48043+47691 fixed 4.1.135.Final;
     // CVE-2026-55833, CVE-2026-56745/56746/56819, CVE-2026-59898/59899/59900/59921 fixed 4.1.136.Final.
     // Prior override covered only 7 of 19 modules; 12 modules resolved at mixed 4.1.112-4.1.133.
     dependencyOverrides ++= {
-      val nettyVersion = "4.2.19.Final"
+      val nettyVersion = "4.2.22.Final"
       Seq(
         "io.netty" % "netty-common"                       % nettyVersion,
         "io.netty" % "netty-buffer"                       % nettyVersion,
@@ -261,8 +261,8 @@ lazy val root = (project in file("."))
         "io.netty" % "netty-resolver-dns-native-macos"    % nettyVersion,
         // Transitive CVE patches
         "org.xerial.snappy" % "snappy-java" % "1.1.10.12", // CVE-2023-43642 + CVE-2023-34455 (fixed in 1.1.10.4)
-        "com.nimbusds" % "nimbus-jose-jwt" % "10.10", // CVE-2025-53864 — deeply nested JSON DoS (fixed in 10.0.2)
-        "net.minidev" % "json-smart" % "2.6.0" // CVE-2024-57699 — nested JSON stack exhaustion DoS (nimbus transitive)
+        "com.nimbusds" % "nimbus-jose-jwt" % "10.11.1", // CVE-2025-53864 — deeply nested JSON DoS (fixed in 10.0.2)
+        "net.minidev" % "json-smart" % "2.6.1" // CVE-2024-57699 — nested JSON stack exhaustion DoS (nimbus transitive)
       ) ++ securityPins
     },
     assembly / assemblyMergeStrategy := {

@@ -61,7 +61,8 @@ class HadoopParquetRepository(
     Runtime.getRuntime.addShutdownHook(
       new Thread(() =>
         try FileSystem.closeAll()
-        catch case _: Throwable => ()
+        // LinkageError: classes can fail to load while the JVM is shutting down
+        catch case _: (Exception | LinkageError) => ()
       )
     )
 
