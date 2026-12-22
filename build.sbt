@@ -40,7 +40,8 @@ Test / fork := true
 // GHSA-mhm7-754m-9p8w + CVE-2026-54515 + CVE-2026-59889 (MEDIUM) fixed in 2.18.9;
 // CVE-2026-68497 + CVE-2026-89407 + CVE-2026-89425 + CVE-2026-91776 + CVE-2026-91777 (HIGH) and
 // CVE-2026-19032 + CVE-2026-83557 (MEDIUM) fixed in 2.18.11 / 2.22.3.
-// jackson-annotations 2.x ships without a patch number; keep all three aligned.
+// jackson-annotations 2.x ships without a patch number; keep all modules aligned.
+// jackson-dataformat-xml and jackson-datatype-jsr310 come from google-cloud-storage.
 lazy val jacksonVersion            = "2.23.1"
 lazy val jacksonAnnotationsVersion = "2.23"
 // Guava: gcs-connector excludes it, but other transitive paths still pull it in.
@@ -54,10 +55,12 @@ lazy val guavaVersion = "33.8.0-jre"
 lazy val openTelemetryVersion = "1.69.1"
 
 lazy val securityPins: Seq[ModuleID] = Seq(
-  "com.fasterxml.jackson.core" % "jackson-core"        % jacksonVersion,
-  "com.fasterxml.jackson.core" % "jackson-databind"    % jacksonVersion,
-  "com.fasterxml.jackson.core" % "jackson-annotations" % jacksonAnnotationsVersion,
-  "com.google.guava"           % "guava"               % guavaVersion
+  "com.fasterxml.jackson.core"       % "jackson-core"            % jacksonVersion,
+  "com.fasterxml.jackson.core"       % "jackson-databind"        % jacksonVersion,
+  "com.fasterxml.jackson.core"       % "jackson-annotations"     % jacksonAnnotationsVersion,
+  "com.fasterxml.jackson.dataformat" % "jackson-dataformat-xml"  % jacksonVersion,
+  "com.fasterxml.jackson.datatype"   % "jackson-datatype-jsr310" % jacksonVersion,
+  "com.google.guava"                 % "guava"                   % guavaVersion
 ) ++ Seq(
   "opentelemetry-api",
   "opentelemetry-common",
