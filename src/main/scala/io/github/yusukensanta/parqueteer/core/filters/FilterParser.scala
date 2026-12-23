@@ -27,8 +27,9 @@ object FilterParser:
   val MaxNestingDepth: Int = 64
 
   /**
-   * Largest power of ten, either way, a literal's exponent may reach. Beyond DOUBLE's range (about 308) a
-   * literal is past every value anyway; the bound keeps a crafted 1.0e999999999 from being written out in full.
+   * How many digits a literal's first digit may be from the decimal point, on either side. Beyond DOUBLE's range
+   * (about 308) a literal is past every value anyway; the bound keeps a crafted 1.0e999999999 from being written
+   * out in full.
    */
   val MaxExponent: Int = 1000
 
@@ -170,7 +171,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
               catch
                 case _: NumberFormatException =>
                   throw new IllegalArgumentException(
-                    s"numeric literal '$raw' is out of Long range; add a decimal point to use Double (e.g. ${raw}.0)"
+                    s"numeric literal '$raw' is out of Long range; add a decimal point (e.g. ${raw}.0)"
                   )
             buf += Token.Lng(l)
         case c =>
