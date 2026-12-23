@@ -82,6 +82,7 @@ package: sync-versions ## Create distribution package (with launch scripts)
 stage: sync-versions ## Create staged distribution for testing
 	@echo "$(BLUE)Staging distribution...$(NC)"
 	sbt "Universal / stage"
+	@rm -f target/universal/stage/lib/*.jsa # the JVM does not replace an archive made for older jars
 	@echo "$(GREEN)✓$(NC) Staged at: target/universal/stage/"
 	@echo "$(BLUE)ℹ$(NC)  Run: ./target/universal/stage/bin/parqueteer --help"
 
