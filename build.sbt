@@ -124,8 +124,9 @@ lazy val root = (project in file("."))
     // AutoCreateSharedArchive needs JDK 19: IgnoreUnrecognizedVMOptions lets JDK 17
     // start without it. The JVM logs CDS problems (a class it can't archive, a stale
     // archive) to stdout, into the command's output, so its logging is off; fatal
-    // errors don't go through it. An archive is only trained where lib is writable:
-    // JDK 25 reports a failed dump on stdout even with logging off.
+    // errors don't go through it. (That also cancels an -Xlog in JAVA_OPTS; pass it as
+    // -J-Xlog:... instead.) An archive is only trained where lib is writable: a failed
+    // dump makes a successful command exit 1, and JDK 25 also reports it on stdout.
     // scripts/smoke-test-launcher.sh covers all of this.
     bashScriptExtraDefines += """addJava "-XX:+IgnoreUnrecognizedVMOptions"""",
     bashScriptExtraDefines += """addJava "-Xlog:disable"""",
@@ -140,10 +141,7 @@ lazy val root = (project in file("."))
     batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -Xmx1G"""",
     batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -Dfile.encoding=UTF-8"""",
     batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -Dstdout.encoding=UTF-8"""",
-    batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -XX:+IgnoreUnrecognizedVMOptions"""",
-    batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -Xlog:disable"""",
-    batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -XX:SharedArchiveFile=%APP_LIB_DIR%\parqueteer.jsa"""",
-    batScriptExtraDefines += """set "_JAVA_OPTS=%_JAVA_OPTS% -XX:+AutoCreateSharedArchive"""",
+    // No AppCDS here: the script has no check that lib is writable (see above).
 
     // Universal packaging configuration for distribution
     Universal / packageName       := s"${name.value}-${version.value}",

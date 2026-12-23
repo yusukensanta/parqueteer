@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs a staged distribution the way a user does, with whichever java is on the PATH:
-# it must start, and stdout must hold only the command's own output. Unit tests never
+# Runs a staged distribution the way a user does, with the java the launcher picks
+# (JAVA_HOME, then the PATH): it must start, and stdout must hold only the command's own output. Unit tests never
 # run the launch script or its JVM options, so CI runs this on every supported Java.
 #
 # Usage: scripts/smoke-test-launcher.sh [staged-dir]   (default: target/universal/stage)
@@ -9,6 +9,10 @@ set -euo pipefail
 stage="${1:-target/universal/stage}"
 work="$(mktemp -d)"
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+
+java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+version="$("$java" -version 2>&1 | sed -n 's/.* version "\([^"]*\)".*/\1/p')"
+echo "Java $version"
 
 cp -R "$stage" "$work/app"
 rm -f "$work"/app/lib/*.jsa
@@ -42,6 +46,11 @@ fi
 # The JVM creates the CDS archive when the first command exits.
 rm -f "$work"/app/lib/*.jsa
 check "first run, no CDS archive" "$work/app"
+# Without an archive the checks below would test nothing. JDK 19 added AutoCreateSharedArchive.
+if [ "${version%%.*}" -ge 19 ] && [ ! -f "$work/app/lib/parqueteer.jsa" ]; then
+  echo "FAIL: the first run did not create a CDS archive" >&2
+  exit 1
+fi
 check "second run" "$work/app"
 
 # Moving the install invalidates the archive, which records the jar paths.
