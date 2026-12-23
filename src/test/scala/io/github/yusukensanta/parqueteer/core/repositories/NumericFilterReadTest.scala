@@ -242,6 +242,44 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
       ids(LocalPath(f.getAbsolutePath), "decbin != 2.5", parallelism) shouldBe odd
   }
 
+  it should "keep nulls in NOT ( IN ) when the list holds every other value" in {
+    // Repeated values get a dictionary; parquet-mr drops a row group whose dictionary is all in the
+    // list without looking for nulls.
+    val f = Files.createTempFile("parqueteer_not_in_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val factory = new SimpleGroupFactory(schema)
+    Using.resource(
+      ExampleParquetWriter.builder(new HadoopPath(f.getAbsolutePath)).withType(schema).build()
+    ) { w =>
+      (1 to RowCount).foreach { i =>
+        val g: Group = factory.newGroup().append("id", i.toLong)
+        if i % 100 != 0 then
+          val v        = 1 + i % 2
+          val unscaled = BigInteger.valueOf(v * 1000L)
+          List("i32", "u32").foreach(g.add(_, v))
+          List("i64", "u64").foreach(g.add(_, v.toLong))
+          g.add("f", v.toFloat)
+          g.add("d", v.toDouble)
+          g.add("dec32", unscaled.intValue)
+          g.add("dec64", unscaled.longValue)
+          g.add("decbin", Binary.fromConstantByteArray(unscaled.toByteArray))
+          g.add("decfix", fixed(unscaled, 9))
+        w.write(g)
+      }
+    }
+    val nulls = (100L to RowCount.toLong by 100L).toList
+    for
+      col         <- columns.keys if !col.startsWith("n.")
+      parallelism <- List(1, 4)
+    do
+      withClue(s"$col with --parallel $parallelism: ") {
+        val loc = LocalPath(f.getAbsolutePath)
+        ids(loc, s"NOT ($col IN (1, 2))", parallelism) shouldBe nulls
+        ids(loc, s"$col IN (1, 2)", parallelism) should have size (RowCount - nulls.size).toLong
+      }
+  }
+
   it should "treat both zeros as zero, and place infinities and NaN past every literal" in {
     val stored = List(-0.0, 0.0, 1.5, Double.PositiveInfinity, Double.NegativeInfinity, Double.NaN)
     val f      = Files.createTempFile("parqueteer_special_", ".parquet").toFile

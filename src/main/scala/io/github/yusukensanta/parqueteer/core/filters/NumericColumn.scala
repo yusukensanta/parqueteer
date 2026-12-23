@@ -120,7 +120,10 @@ private[filters] object NumericColumn:
     def never: Filter  = filter(FilterApi.and(isNull, notNull))
     def always: Filter = filter(FilterApi.or(isNull, notNull))
 
-    final def in(vs: Set[T]): Filter = if vs.isEmpty then never else anyOf(vs)
+    // Without the null test, NOT ( IN ) loses nulls: parquet-mr drops a row group whose dictionary is
+    // all in the list, nulls or not.
+    final def in(vs: Set[T]): Filter =
+      if vs.isEmpty then never else filter(notNull) && anyOf(vs)
 
     def equal(v: T): Filter    = filter(FilterApi.eq(column, v))
     def notEqual(v: T): Filter = filter(FilterApi.notEq(column, v))

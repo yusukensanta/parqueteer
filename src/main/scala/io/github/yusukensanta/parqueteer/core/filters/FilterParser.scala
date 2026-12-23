@@ -473,10 +473,6 @@ private class FilterParserImpl(schema: Option[MessageType]):
     case l: Long        => JBigDecimal.valueOf(l)
     case d: JBigDecimal => d
 
-  private def inexact(v: NumericValue): Long | Double = v match
-    case l: Long        => l
-    case d: JBigDecimal => d.doubleValue
-
   // The column as the schema types it, when it holds numbers. Without a schema, or on another
   // column, a numeric literal compares as a Long or Double, by how it is written.
   private def numericColumn(col: String): Either[String, Option[NumericColumn]] =
@@ -541,23 +537,10 @@ private class FilterParserImpl(schema: Option[MessageType]):
       high: NumericValue
   ): Either[String, Filter] =
     val c                               = Col(col)
-    def untyped: Either[String, Filter] = (inexact(low), inexact(high)) match
-      case (l: Long, h: Long)     => Right((c >= l) && (c <= h))
-      case (l: Double, h: Double) => Right((c >= l) && (c <= h))
-      case (l: Long, h: Double)   =>
-        // Use BigDecimal comparison: l.toDouble.toLong != l has a false negative for
-        // Long.MaxValue because JVM d2l clamps the out-of-range double back to Long.MaxValue.
-        if BigDecimal(l) != BigDecimal(l.toDouble) then
-          Left(
-            s"Filter parse error: integer bound $l cannot be represented exactly as a Double — use consistent literal types (e.g. ${l.toDouble} AND $h)"
-          )
-        else Right((c >= l.toDouble) && (c <= h))
-      case (l: Double, h: Long) =>
-        if BigDecimal(h) != BigDecimal(h.toDouble) then
-          Left(
-            s"Filter parse error: integer bound $h cannot be represented exactly as a Double — use consistent literal types (e.g. $l AND ${h.toDouble})"
-          )
-        else Right((c >= l) && (c <= h.toDouble))
+    def untyped: Either[String, Filter] = (low, high) match
+      case (l: Long, h: Long) => Right((c >= l) && (c <= h))
+      case _                  =>
+        Right((c >= exact(low).doubleValue) && (c <= exact(high).doubleValue))
 
     if exact(low).compareTo(exact(high)) > 0 then
       val hint = (low, high) match
@@ -767,7 +750,6 @@ private class FilterParserImpl(schema: Option[MessageType]):
     val c        = Col(col)
     val strings  = values.collect { case s: String => s }
     val longs    = values.collect { case l: Long => l }
-    val doubles  = values.collect { case d: JBigDecimal => d.doubleValue }
     val booleans = values.collect { case b: Boolean => b }
     val numbers  = values.collect { case n: NumericValue => exact(n) }
     val typed    =
@@ -778,21 +760,9 @@ private class FilterParserImpl(schema: Option[MessageType]):
     else if typed != Right(None) then typed.map(_.get.in(numbers))
     else if strings.length == values.length then Right(c.in(strings))
     else if longs.length == values.length then Right(c.in(longs))
-    else if doubles.length == values.length then Right(c.in(doubles))
+    else if numbers.length == values.length then Right(c.in(numbers.map(_.doubleValue)))
     else if booleans.length == values.length then
       Right(booleans.distinct.map(b => c === b).reduce(_ || _))
-    else if longs.length + doubles.length == values.length then
-      val imprecise = longs.filter(l => BigDecimal(l) != BigDecimal(l.toDouble))
-      if imprecise.nonEmpty then
-        Left(
-          s"Filter parse error: IN list value(s) ${imprecise.mkString(", ")} cannot be represented exactly as Double — use consistent literal types"
-        )
-      else
-        val asDoubles = values.collect {
-          case l: Long        => l.toDouble
-          case d: JBigDecimal => d.doubleValue
-        }
-        Right(c.in(asDoubles))
     else
       Left(
         "IN list must contain values of the same type (all strings, all numbers, or all booleans)"

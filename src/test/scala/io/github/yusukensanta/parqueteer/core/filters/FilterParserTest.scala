@@ -560,65 +560,27 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     FilterParser.parseWithSchema("price != 500", s) shouldBe a[Right[?, ?]]
   }
 
-  // ── BETWEEN Long/Double precision guard ────────────────────────────────────
+  // ── Mixed integer and decimal literals ─────────────────────────────────────
 
-  it should "return Left when BETWEEN Long lower bound loses precision as Double" in {
-    // 9007199254740993 < 1e17 so range is not reversed; but 9007199254740993.toDouble loses precision
-    FilterParser.parse("id BETWEEN 9007199254740993 AND 1.0e17") match
-      case Left(err) =>
-        err.message should include("cannot be represented exactly as a Double")
-      case Right(_) =>
-        fail("Expected Left for imprecise BETWEEN Long lower bound")
+  it should "accept mixed literals that no Double holds exactly" in {
+    // The CLI parses a filter once without a schema, to check its syntax. The column's type, known
+    // later, decides how the literals compare; the exact values are kept until then.
+    for filter <- List(
+        "id BETWEEN 9007199254740993 AND 1.0e17",
+        "id BETWEEN 1.5 AND 9007199254740993",
+        s"id BETWEEN ${Long.MaxValue} AND 18446744073709551615.0",
+        "id IN (9007199254740993, 1.5)",
+        s"id IN (${Long.MaxValue}, 18446744073709551615.0)",
+        "price BETWEEN 10 AND 99.9",
+        "score IN (100, 99.5)"
+      )
+    do withClue(filter)(FilterParser.parse(filter) shouldBe a[Right[?, ?]])
   }
 
-  it should "return Left when BETWEEN Long upper bound loses precision as Double" in {
-    FilterParser.parse("id BETWEEN 1.5 AND 9007199254740993") match
-      case Left(err) =>
-        err.message should include("cannot be represented exactly as a Double")
-      case Right(_) =>
-        fail("Expected Left for imprecise BETWEEN Long upper bound")
-  }
-
-  it should "parse BETWEEN mixed Long/Double when Long is exactly representable as Double" in {
-    FilterParser.parse("price BETWEEN 10 AND 99.9") shouldBe a[Right[?, ?]]
-  }
-
-  // ── IN list Long/Double precision guard ────────────────────────────────────
-
-  it should "return Left for mixed IN list where Long cannot be represented exactly as Double" in {
-    FilterParser.parse("id IN (9007199254740993, 1.5)") match
-      case Left(err) =>
-        err.message should include("cannot be represented exactly as Double")
-      case Right(_) => fail("Expected Left for imprecise IN list Long value")
-  }
-
-  it should "accept mixed Long/Double IN list when all Long values are exactly representable" in {
-    FilterParser.parse("score IN (100, 99.5)") shouldBe a[Right[?, ?]]
-  }
-
-  // ── BETWEEN Long.MaxValue precision guard (JVM d2l clamping false-negative) ─
-
-  it should "return Left for BETWEEN with Long.MaxValue lower bound (not exactly representable as Double)" in {
-    // Long.MaxValue.toDouble rounds UP to 2^63; JVM d2l clamps that back to Long.MaxValue,
-    // so the old round-trip check (l.toDouble.toLong != l) had a false negative.
-    // BigDecimal comparison correctly detects the imprecision.
-    FilterParser.parse(s"id BETWEEN ${Long.MaxValue} AND 1.0e20") match
-      case Left(err) =>
-        err.message should include("cannot be represented exactly as a Double")
-      case Right(_) =>
-        fail(
-          "Expected Left: Long.MaxValue is not exactly representable as Double"
-        )
-  }
-
-  it should "return Left for IN list containing Long.MaxValue mixed with Double" in {
-    FilterParser.parse(s"id IN (${Long.MaxValue}, 1.5)") match
-      case Left(err) =>
-        err.message should include("cannot be represented exactly as Double")
-      case Right(_) =>
-        fail(
-          "Expected Left: Long.MaxValue cannot be represented exactly as Double"
-        )
+  it should "reject a reversed BETWEEN of mixed literals that are the same Double" in {
+    FilterParser.parse("id BETWEEN 9007199254740993 AND 9007199254740992.0") match
+      case Left(err) => err.message should include("range is empty")
+      case Right(_)  => fail("Expected Left for a reversed BETWEEN")
   }
 
   // ── Pure-Long IN list on a DECIMAL column ──────────────────────────────────
