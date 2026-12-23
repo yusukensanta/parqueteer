@@ -78,6 +78,7 @@ parqueteer read data.parquet --filter 'ts BETWEEN "2026-01-01T00:00:00Z" AND "20
 parqueteer read data.parquet --filter 'path LIKE "logs/2026/%"'  # % any run, _ one character; case-sensitive
 parqueteer read data.parquet --filter 'code NOT LIKE "A__-%"'    # NULL matches neither LIKE nor NOT LIKE
 parqueteer read data.parquet --filter 'label LIKE "100!%%" ESCAPE "!"'  # ESCAPE makes !% and !_ literal
+# Numbers compare by value with INT, FLOAT, DOUBLE and DECIMAL columns; write score > 90.5 without quotes
 # A column the filter names must exist in every file read, or the read fails with exit 7
 # ("column 'x' not found in schema"). With --schema-mode union, a file without it stops the read.
 
