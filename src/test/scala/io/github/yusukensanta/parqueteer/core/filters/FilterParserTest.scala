@@ -536,9 +536,9 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     result shouldBe a[Left[?, ?]]
   }
 
-  // ── DECIMAL warning for = and != (advisory, not an error) ─────────────────
+  // ── Integer literals on a DECIMAL column ──────────────────────────────────
 
-  it should "parse Long equality against a DECIMAL-annotated column (warning only, no error)" in {
+  it should "parse Long equality against a DECIMAL-annotated column" in {
     val fields = List(
       org.apache.parquet.schema.Types
         .required(PrimitiveTypeName.INT64)
@@ -549,7 +549,7 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
     FilterParser.parseWithSchema("price = 100", s) shouldBe a[Right[?, ?]]
   }
 
-  it should "parse Long inequality against a DECIMAL-annotated column (warning only, no error)" in {
+  it should "parse Long inequality against a DECIMAL-annotated column" in {
     val fields = List(
       org.apache.parquet.schema.Types
         .required(PrimitiveTypeName.INT64)
@@ -621,9 +621,9 @@ class FilterParserTest extends AnyFlatSpec with Matchers:
         )
   }
 
-  // ── Pure-Long IN list: DECIMAL column advisory ─────────────────────────────
+  // ── Pure-Long IN list on a DECIMAL column ──────────────────────────────────
 
-  it should "parse pure-Long IN list against a DECIMAL column (warning only, no error)" in {
+  it should "parse pure-Long IN list against a DECIMAL column" in {
     val fields = List(
       org.apache.parquet.schema.Types
         .required(PrimitiveTypeName.INT64)

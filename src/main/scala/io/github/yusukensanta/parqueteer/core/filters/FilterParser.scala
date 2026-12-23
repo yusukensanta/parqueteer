@@ -6,14 +6,16 @@ import org.apache.parquet.filter2.predicate.{FilterApi, FilterPredicate}
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
+import java.math.BigDecimal as JBigDecimal
 import java.nio.charset.StandardCharsets
 import java.time.{DateTimeException, Instant, LocalDate, LocalDateTime, OffsetDateTime, ZoneOffset}
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 import java.util.Locale
 
-type FilterValue          = Long | Double | String | Boolean
-private type NumericValue = Long | Double
+// A literal with a decimal point keeps its exact value: a DECIMAL column compares against it.
+type FilterValue          = Long | JBigDecimal | String | Boolean
+private type NumericValue = Long | JBigDecimal
 
 object FilterParser:
 
@@ -24,12 +26,11 @@ object FilterParser:
    */
   val MaxNestingDepth: Int = 64
 
-  private[filters] val logger =
-    org.slf4j.LoggerFactory.getLogger(getClass)
-
-  // Per-(col, op) dedup set: emit each DECIMAL-column advisory at most once per JVM.
-  private[filters] val warnedDecimalFilters =
-    io.github.yusukensanta.parqueteer.core.util.BoundedWarnSet()
+  /**
+   * Largest power of ten, either way, a literal's exponent may reach. Beyond DOUBLE's range (about 308) a
+   * literal is past every value anyway; the bound keeps a crafted 1.0e999999999 from being written out in full.
+   */
+  val MaxExponent: Int = 1000
 
   def parse(
       filterExpr: String
@@ -57,7 +58,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
     case Id(name: String)
     case Str(value: String)
     case Lng(value: scala.Long)
-    case Dbl(value: scala.Double)
+    case Dbl(value: JBigDecimal)
     case Op(sym: String)
     case LParen, RParen, Comma, Dot, Eof
 
@@ -151,7 +152,13 @@ private class FilterParserImpl(schema: Option[MessageType]):
               i += 1
               if i < n && (input(i) == '+' || input(i) == '-') then i += 1
               while i < n && input(i).isDigit do i += 1
-            buf += Token.Dbl(input.substring(start, i).toDouble)
+            val raw = input.substring(start, i)
+            val d   = Try(new JBigDecimal(raw)).toOption
+            // precision - scale is the position of the first digit relative to the decimal point.
+            d.filter(d => Math.abs(d.precision.toLong - d.scale) <= FilterParser.MaxExponent) match
+              case Some(v) => buf += Token.Dbl(v)
+              case None    =>
+                throw new IllegalArgumentException(s"numeric literal '$raw' is out of range")
           else
             val raw = input.substring(start, i)
             val l   =
@@ -458,6 +465,22 @@ private class FilterParserImpl(schema: Option[MessageType]):
 
   // ── Filter construction ───────────────────────────────────────────────────
 
+  private def exact(v: NumericValue): JBigDecimal = v match
+    case l: Long        => JBigDecimal.valueOf(l)
+    case d: JBigDecimal => d
+
+  private def inexact(v: NumericValue): Long | Double = v match
+    case l: Long        => l
+    case d: JBigDecimal => d.doubleValue
+
+  // The column as the schema types it, when it holds numbers. Without a schema, or on another
+  // column, a numeric literal compares as a Long or Double, by how it is written.
+  private def numericColumn(col: String): Option[NumericColumn] =
+    schema
+      .flatMap(resolveField(_, col))
+      .filter(_.isPrimitive)
+      .flatMap(f => NumericColumn.of(col, f.asPrimitiveType()))
+
   private def buildComparison(
       col: String,
       op: String,
@@ -466,15 +489,15 @@ private class FilterParserImpl(schema: Option[MessageType]):
     val c = Col(col)
 
     // Equality / inequality work for all value types — strings, numbers, bools. A string
-    // on a DATE or TIMESTAMP column converts like an ordered literal (see orderedLiteral).
+    // on a DATE, TIMESTAMP or DECIMAL column is read as an ordered literal is (see orderedLiteral).
     def equality(eq: Boolean): Either[String, Filter] = v match
-      case s: String if temporalColumn(col) =>
+      case s: String if typedStringColumn(col) =>
         orderedLiteral(col, if eq then "=" else "!=", s).map(equalityFilter(col, eq, _))
-      case s: String => Right(if eq then c === s else c !== s)
-      case l: Long   =>
-        warnIfDecimalColumn(col, if eq then "=" else "!=", l)
-        Right(if eq then c === l else c !== l)
-      case d: Double  => Right(if eq then c === d else c !== d)
+      case s: String      => Right(if eq then c === s else c !== s)
+      case l: Long        => Right(if eq then c === l else c !== l)
+      case d: JBigDecimal =>
+        val x = d.doubleValue
+        Right(if eq then c === x else c !== x)
       case b: Boolean => Right(if eq then c === b else c !== b)
 
     // Ordered comparisons take numbers, or strings, which compare by the column's type
@@ -484,17 +507,15 @@ private class FilterParserImpl(schema: Option[MessageType]):
         onLong: Long => Filter,
         onDouble: Double => Filter
     ): Either[String, Filter] = v match
-      case l: Long =>
-        warnIfDecimalColumn(col, opName, l)
-        Right(onLong(l))
-      case d: Double => Right(onDouble(d))
-      case s: String => orderedLiteral(col, opName, s).map(orderedFilter(c, opName, _))
-      case _         =>
+      case l: Long        => Right(onLong(l))
+      case d: JBigDecimal => Right(onDouble(d.doubleValue))
+      case s: String      => orderedLiteral(col, opName, s).map(orderedFilter(c, opName, _))
+      case _              =>
         Left(
           s"Operator '$opName' requires a numeric value, got: ${v.getClass.getSimpleName} '$v'"
         )
 
-    op match
+    def untyped: Either[String, Filter] = op match
       case "="  => equality(eq = true)
       case "!=" => equality(eq = false)
       case ">"  => numericOnly(">", c > _, c > _)
@@ -503,6 +524,11 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case "<=" => numericOnly("<=", c <= _, c <= _)
       case _    => Left(s"Unknown operator: $op")
 
+    v match
+      case n: NumericValue =>
+        numericColumn(col).fold(untyped)(nc => Right(nc.compare(op, exact(n))))
+      case _ => untyped
+
   end buildComparison
 
   private def buildBetween(
@@ -510,8 +536,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
       low: NumericValue,
       high: NumericValue
   ): Either[String, Filter] =
-    val c = Col(col)
-    (low, high) match
+    val c                               = Col(col)
+    def untyped: Either[String, Filter] = (inexact(low), inexact(high)) match
       case (l: Long, h: Long) if l > h =>
         Left(
           s"Filter parse error: BETWEEN range is empty ($l > $h). Write 'col BETWEEN $h AND $l' for the [$h, $l] range."
@@ -544,7 +570,10 @@ private class FilterParserImpl(schema: Option[MessageType]):
             s"Filter parse error: integer bound $h cannot be represented exactly as a Double — use consistent literal types (e.g. $l AND ${h.toDouble})"
           )
         else Right((c >= l) && (c <= h.toDouble))
-    end match
+
+    // An empty range is reported the same way with or without a schema.
+    if exact(low).compareTo(exact(high)) > 0 then untyped
+    else numericColumn(col).fold(untyped)(nc => Right(nc.between(exact(low), exact(high))))
 
   end buildBetween
 
@@ -673,9 +702,10 @@ private class FilterParserImpl(schema: Option[MessageType]):
           case "<"  => c < v
           case _    => c <= v
 
-  // True when col is a DATE or INT64 TIMESTAMP column, whose string literals orderedLiteral
-  // converts to the stored value; other columns keep comparing a string as BINARY.
-  private def temporalColumn(col: String): Boolean =
+  // True when orderedLiteral decides what a string literal means on col: it converts one for a
+  // DATE or INT64 TIMESTAMP column to the stored value and rejects one for a DECIMAL column.
+  // Other columns keep comparing a string as BINARY.
+  private def typedStringColumn(col: String): Boolean =
     schema
       .flatMap(resolveField(_, col))
       .filter(_.isPrimitive)
@@ -683,6 +713,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
       .exists { p =>
         p.getLogicalTypeAnnotation match
           case _: LogicalTypeAnnotation.DateLogicalTypeAnnotation      => true
+          case _: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation   => true
           case _: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation =>
             p.getPrimitiveTypeName == PrimitiveTypeName.INT64
           case _ => false
@@ -742,15 +773,16 @@ private class FilterParserImpl(schema: Option[MessageType]):
     val c        = Col(col)
     val strings  = values.collect { case s: String => s }
     val longs    = values.collect { case l: Long => l }
-    val doubles  = values.collect { case d: Double => d }
+    val doubles  = values.collect { case d: JBigDecimal => d.doubleValue }
     val booleans = values.collect { case b: Boolean => b }
+    val numbers  = values.collect { case n: NumericValue => exact(n) }
+    val typed    = numericColumn(col).filter(_ => numbers.length == values.length)
 
-    if strings.length == values.length && strings.nonEmpty && temporalColumn(col) then
+    if strings.length == values.length && strings.nonEmpty && typedStringColumn(col) then
       buildTemporalIn(col, strings)
+    else if typed.isDefined then Right(typed.get.in(numbers))
     else if strings.length == values.length then Right(c.in(strings))
-    else if longs.length == values.length then
-      warnIfDecimalColumnForIn(col)
-      Right(c.in(longs))
+    else if longs.length == values.length then Right(c.in(longs))
     else if doubles.length == values.length then Right(c.in(doubles))
     else if booleans.length == values.length then
       Right(booleans.distinct.map(b => c === b).reduce(_ || _))
@@ -762,8 +794,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
         )
       else
         val asDoubles = values.collect {
-          case l: Long   => l.toDouble
-          case d: Double => d
+          case l: Long        => l.toDouble
+          case d: JBigDecimal => d.doubleValue
         }
         Right(c.in(asDoubles))
     else
@@ -876,42 +908,4 @@ private class FilterParserImpl(schema: Option[MessageType]):
       case f if f.isPrimitive => f.asPrimitiveType().getPrimitiveTypeName
     }
 
-  private def resolveLogicalAnnotation(
-      messageType: MessageType,
-      column: String
-  ): Option[LogicalTypeAnnotation] =
-    resolveField(messageType, column).flatMap(f => Option(f.getLogicalTypeAnnotation))
-
-  // Emit a deduplicated warning (once per col+op per JVM) when a Long literal is applied
-  // to a DECIMAL column. The literal is treated as the unscaled integer, not the decimal value.
-  // The dedup key is consumed only when a warning actually fires, so schema-less parse() calls
-  // (schema=None) do not pre-empt the advisory for later parseWithSchema() calls.
-  private def warnIfDecimalColumn(col: String, opName: String, l: Long): Unit =
-    schema.foreach { s =>
-      if resolveLogicalAnnotation(s, col).exists {
-          case _: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation => true
-          case _                                                     => false
-        } && FilterParser.warnedDecimalFilters.add(s"$col:$opName")
-      then
-        FilterParser.logger.warn(
-          s"[parqueteer] filter '$col $opName $l' applies the literal as an unscaled DECIMAL " +
-            s"integer — effective comparison is against the unscaled value, not the decimal " +
-            s"representation. Use a quoted string (e.g. '$col $opName \"${BigDecimal(l)}\"') " +
-            s"to filter by decimal value."
-        )
-    }
-
-  private def warnIfDecimalColumnForIn(col: String): Unit =
-    schema.foreach { s =>
-      if resolveLogicalAnnotation(s, col).exists {
-          case _: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation => true
-          case _                                                     => false
-        } && FilterParser.warnedDecimalFilters.add(s"$col:IN")
-      then
-        FilterParser.logger.warn(
-          s"[parqueteer] IN filter on '$col' applies Long literals as unscaled DECIMAL " +
-            s"integers — effective comparisons are against unscaled values, not decimal " +
-            s"representations. Use quoted string literals for decimal values."
-        )
-    }
 end FilterParserImpl
