@@ -133,9 +133,10 @@ class HadoopParquetRepository(
           if config.parallelism > 1 then
             // A filter is applied per row group inside the parallel reader,
             // with the same parquet-mr record filter the sequential reader uses.
-            val recordFilter = config.filter.map { expr =>
+            val parsed       = config.filter.map(parseFilter(_, fileSchema))
+            val recordFilter = parsed.map { (filter, _) =>
               FilterCompatBridge.toFilterCompat(
-                parseFilter(expr, fileSchema),
+                filter,
                 ParquetReader.Options(hadoopConf = hadoopConfig)
               )
             }
@@ -146,7 +147,8 @@ class HadoopParquetRepository(
               fileSchema,
               blocks,
               footer.metadata,
-              recordFilter
+              recordFilter,
+              filterColumns = parsed.fold(Set.empty)(_._2)
             )
           else
             Using.resource(
@@ -225,9 +227,11 @@ class HadoopParquetRepository(
       config: ReadConfig,
       fileSchema: MessageType
   ): RowSource =
-    val projected =
-      config.columns.filter(_.nonEmpty).map(ParquetSchemaBuilder.projectSchema(fileSchema, _))
-    val requested = projected.getOrElse(fileSchema)
+    val parsed                  = config.filter.map(parseFilter(_, fileSchema))
+    val (requested, filterOnly) =
+      ParquetSchemaBuilder.readSchema(fileSchema, config.columns, parsed.fold(Set.empty)(_._2))
+    def visible(rows: Iterator[Map[String, CellValue]]): Iterator[Map[String, CellValue]] =
+      if filterOnly.isEmpty then rows else rows.map(_ -- filterOnly)
     if ParquetSchemaBuilder.needsGroupDecoding(requested) then
       // The requested schema is passed as an object: its string form doesn't
       // parse back for every column name (an empty one, say).
@@ -235,11 +239,11 @@ class HadoopParquetRepository(
         override def init(context: InitContext): ReadSupport.ReadContext =
           new ReadSupport.ReadContext(requested)
       val builder = HadoopParquetReader.builder(readSupport, hadoopPath).withConf(hadoopConfig)
-      val reader  = config.filter
-        .fold(builder) { expr =>
+      val reader  = parsed
+        .fold(builder) { (filter, _) =>
           builder.withFilter(
             FilterCompatBridge.toFilterCompat(
-              parseFilter(expr, fileSchema),
+              filter,
               ParquetReader.Options(hadoopConf = hadoopConfig)
             )
           )
@@ -249,27 +253,25 @@ class HadoopParquetRepository(
         .continually(reader.read())
         .takeWhile(_ != null)
         .map(ParquetRecordDecoder.decodeGroup(_, requested))
-      RowSource(rows, () => reader.close())
+      RowSource(visible(rows), () => reader.close())
     else
-      val filter = config.filter
-        .map(parseFilter(_, fileSchema))
-        .getOrElse(Filter.noopFilter)
+      val filter  = parsed.fold(Filter.noopFilter)(_._1)
       val options = ParquetReader.Options(hadoopConf = hadoopConfig)
       val path4s  = Parquet4sPath(file.location.path)
-      val reader  = projected match
-        case Some(schema) =>
-          ParquetReader.projectedGeneric(schema).options(options).filter(filter).read(path4s)
-        case None =>
+      val reader  =
+        if requested eq fileSchema then
           ParquetReader.as[RowParquetRecord].options(options).filter(filter).read(path4s)
+        else ParquetReader.projectedGeneric(requested).options(options).filter(filter).read(path4s)
       val decodeRow = ParquetRecordDecoder.rowDecoderFor(fileSchema)
-      RowSource(reader.iterator.map(decodeRow), () => reader.close())
+      RowSource(visible(reader.iterator.map(decodeRow)), () => reader.close())
     end if
   end openRowSource
 
-  private def parseFilter(expr: String, fileSchema: MessageType): Filter =
+  // The filter, and the top-level columns it reads.
+  private def parseFilter(expr: String, fileSchema: MessageType): (Filter, Set[String]) =
     import io.github.yusukensanta.parqueteer.core.filters.FilterParser
     FilterParser
-      .parseWithSchema(expr, fileSchema)
+      .parseWithColumns(expr, fileSchema)
       .fold(
         err =>
           throw new ParqueteerError.FilterParseException(

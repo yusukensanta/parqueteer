@@ -38,7 +38,8 @@ private[repositories] object ParallelRowGroupReader:
    * With a `recordFilter`, each worker applies it while decoding its row group, the same record-level filter
    * parquet-mr's sequential reader applies, so the rows and their order match the sequential path. The second value
    * is true when a filtered read found more matching rows past the limit; it is always false without a filter, where
-   * the caller derives truncation from the footer's row count.
+   * the caller derives truncation from the footer's row count. `filterColumns` are the top-level columns the filter
+   * tests; those not in `config.columns` are read for it and left out of the rows.
    */
   def read(
       path: HadoopPath,
@@ -48,12 +49,11 @@ private[repositories] object ParallelRowGroupReader:
       blocks: List[BlockMetaData],
       footerMeta: ParquetMetadata,
       recordFilter: Option[FilterCompat.Filter] = None,
-      decode: Decode = ParquetRecordDecoder.decodePageStore(_, _, _, _, _)
+      decode: Decode = ParquetRecordDecoder.decodePageStore(_, _, _, _, _),
+      filterColumns: Set[String] = Set.empty
   ): (List[Row], Boolean) =
-    val requestedSchema = config.columns match
-      case Some(cols) if cols.nonEmpty =>
-        ParquetSchemaBuilder.projectSchema(fileSchema, cols)
-      case _ => fileSchema
+    val (requestedSchema, filterOnly) =
+      ParquetSchemaBuilder.readSchema(fileSchema, config.columns, filterColumns)
     val requestedNames =
       requestedSchema.getColumns.asScala.map(_.getPath.mkString(".")).toSet
 
@@ -120,7 +120,8 @@ private[repositories] object ParallelRowGroupReader:
         }
         val hasMore =
           config.maxRows.exists(limit => limit < Int.MaxValue && rows.sizeIs > limit.toInt)
-        (RowLimiter.limitList(rows, config.maxRows), hasMore)
+        val limited = RowLimiter.limitList(rows, config.maxRows)
+        (if filterOnly.isEmpty then limited else limited.map(_ -- filterOnly), hasMore)
     end match
   end read
 
