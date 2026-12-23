@@ -34,8 +34,22 @@ private[filters] trait NumericColumn:
 
 private[filters] object NumericColumn:
 
-  /** None for a column that does not hold numbers. path is the column's dotted path. */
-  def of(path: String, column: PrimitiveType): Option[NumericColumn] =
+  // A literal is written out to the column's scale and length, which a crafted footer can set to
+  // billions of digits. Real decimals stay far below this.
+  private val MaxDecimalWidth = 1000
+
+  /**
+   * None for a column that does not hold numbers, or an error for a DECIMAL too wide to compare with. path is the
+   * column's dotted path.
+   */
+  def of(path: String, column: PrimitiveType): Either[String, Option[NumericColumn]] =
+    column.getLogicalTypeAnnotation match
+      case d: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation
+          if d.getScale > MaxDecimalWidth || column.getTypeLength > MaxDecimalWidth =>
+        Left(s"Filter parse error: DECIMAL column '$path' is too wide to filter on")
+      case _ => Right(typed(path, column))
+
+  private def typed(path: String, column: PrimitiveType): Option[NumericColumn] =
     val decimalScale = column.getLogicalTypeAnnotation match
       case d: LogicalTypeAnnotation.DecimalLogicalTypeAnnotation => Some(d.getScale)
       case _                                                     => None
@@ -56,12 +70,12 @@ private[filters] object NumericColumn:
       case PrimitiveTypeName.FLOAT =>
         val ops = new Ops[java.lang.Float, FloatColumn](FilterApi.floatColumn(path)):
           protected def anyOf(vs: Set[java.lang.Float]): Filter = Col(path).in(vs.map(_.floatValue))
-        Some(FloatingColumn(ops, s => java.lang.Float.valueOf(s), _.isInfinite))
+        Some(FloatingColumn(ops, _.floatValue, 0.0f, -0.0f, _.isInfinite))
       case PrimitiveTypeName.DOUBLE =>
         val ops = new Ops[java.lang.Double, DoubleColumn](FilterApi.doubleColumn(path)):
           protected def anyOf(vs: Set[java.lang.Double]): Filter =
             Col(path).in(vs.map(_.doubleValue))
-        Some(FloatingColumn(ops, s => java.lang.Double.valueOf(s), _.isInfinite))
+        Some(FloatingColumn(ops, _.doubleValue, 0.0, -0.0, _.isInfinite))
       case PrimitiveTypeName.BINARY if decimalScale.isDefined =>
         Some(IntegralColumn(BinaryDecimalOps(path), signedBytes(_, 0), scale, None))
       case PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY if decimalScale.isDefined =>
@@ -69,7 +83,7 @@ private[filters] object NumericColumn:
         val range  = IntRange.ofBits(length * 8, unsigned = false)
         Some(IntegralColumn(BinaryDecimalOps(path), signedBytes(_, length), scale, Some(range)))
       case _ => None
-  end of
+  end typed
 
   // Big-endian two's complement, sign-extended to at least minLength bytes.
   private def signedBytes(v: BigInteger, minLength: Int): Binary =
@@ -181,17 +195,24 @@ private[filters] object NumericColumn:
   end IntegralColumn
 
   // Compares with the nearest value of the column's type, so = 0.1 finds a stored 0.1f. A literal beyond
-  // the type's range rounds to an infinity, which only an infinity in the column is past.
+  // the type's range rounds to an infinity, which only an infinity in the column (or NaN, which Parquet
+  // sorts above every number) is past. Parquet sorts -0.0 below 0.0, so a zero literal stands for both.
   private class FloatingColumn[T <: Comparable[T]](
       ops: Ops[T, ?],
-      parse: String => T,
+      nearest: BigDecimal => T,
+      zero: T,
+      negativeZero: T,
       isInfinite: T => Boolean
   ) extends NumericColumn:
 
     def compare(op: String, literal: BigDecimal): Filter =
-      val v        = parse(literal.toString)
+      val v        = nearest(literal)
       val overflow = isInfinite(v)
       op match
+        case "=" if isZero(v)  => ops.equal(negativeZero) || ops.equal(zero)
+        case "!=" if isZero(v) => ops.notEqual(negativeZero) && ops.notEqual(zero)
+        case _ if isZero(v)    =>
+          ops.ordered(op, if op == ">=" || op == "<" then negativeZero else zero)
         case "="           => if overflow then ops.never else ops.equal(v)
         case "!="          => if overflow then ops.always else ops.notEqual(v)
         case _ if overflow =>
@@ -201,7 +222,11 @@ private[filters] object NumericColumn:
         case _ => ops.ordered(op, v)
 
     def in(literals: List[BigDecimal]): Filter =
-      ops.in(literals.map(l => parse(l.toString)).filterNot(isInfinite).toSet)
+      val (zeros, others) = literals.map(nearest).filterNot(isInfinite).partition(isZero)
+      val rest            = ops.in(others.toSet)
+      if zeros.isEmpty then rest else rest || compare("=", BigDecimal.ZERO)
+
+    private def isZero(v: T): Boolean = v.compareTo(zero) == 0 || v.compareTo(negativeZero) == 0
   end FloatingColumn
 
 end NumericColumn

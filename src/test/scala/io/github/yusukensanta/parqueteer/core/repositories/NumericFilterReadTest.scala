@@ -220,6 +220,76 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
     count("x >= 0.1") shouldBe 1
   }
 
+  it should "find a BINARY decimal its writer padded" in {
+    // Repeated values get a dictionary, which Parquet's own eq is looked up in by bytes.
+    val f = Files.createTempFile("parqueteer_padded_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val factory = new SimpleGroupFactory(schema)
+    Using.resource(
+      ExampleParquetWriter.builder(new HadoopPath(f.getAbsolutePath)).withType(schema).build()
+    ) { w =>
+      (1 to RowCount).foreach { i =>
+        val g: Group = factory.newGroup().append("id", i.toLong)
+        g.add("decbin", fixed(BigInteger.valueOf(if i % 2 == 0 then 2500L else -1000L), 12))
+        w.write(g)
+      }
+    }
+    val (odd, even) = (1L to RowCount.toLong).toList.partition(_ % 2 == 1)
+    for parallelism <- List(1, 4) do
+      ids(LocalPath(f.getAbsolutePath), "decbin = 2.5", parallelism) shouldBe even
+      ids(LocalPath(f.getAbsolutePath), "decbin IN (-1, 7)", parallelism) shouldBe odd
+      ids(LocalPath(f.getAbsolutePath), "decbin != 2.5", parallelism) shouldBe odd
+  }
+
+  it should "treat both zeros as zero, and place infinities and NaN past every literal" in {
+    val stored = List(-0.0, 0.0, 1.5, Double.PositiveInfinity, Double.NegativeInfinity, Double.NaN)
+    val f      = Files.createTempFile("parqueteer_special_", ".parquet").toFile
+    f.delete()
+    f.deleteOnExit()
+    val loc  = LocalPath(f.getAbsolutePath)
+    val rows = stored.zipWithIndex.map { (v, i) =>
+      Map("id" -> CellValue.I64(i), "d" -> CellValue.F64(v), "f" -> CellValue.F32(v.toFloat))
+    }
+    repo.writeContent(loc, rows, None).get
+    // Positions in `stored`; NaN sorts above every number.
+    val expected = List(
+      "= 0"                   -> List(0, 1),
+      "= -0.0"                -> List(0, 1),
+      "!= 0.0"                -> List(2, 3, 4, 5),
+      ">= 0"                  -> List(0, 1, 2, 3, 5),
+      "> -0.0"                -> List(2, 3, 5),
+      "< 0"                   -> List(4),
+      "<= -0.0"               -> List(0, 1, 4),
+      "BETWEEN 0 AND 2"       -> List(0, 1, 2),
+      "BETWEEN -1.5 AND -0.0" -> List(0, 1),
+      "IN (0)"                -> List(0, 1),
+      "IN (-0.0, 1.5)"        -> List(0, 1, 2),
+      "= 1.0e400"             -> Nil,
+      "> 1.0e400"             -> List(3, 5),
+      "< -1.0e400"            -> List(4)
+    )
+    for
+      col                 <- List("d", "f")
+      (condition, wanted) <- expected
+      parallelism         <- List(1, 4)
+    do
+      withClue(s"$col $condition with --parallel $parallelism: ") {
+        ids(loc, s"$col $condition", parallelism) shouldBe wanted.map(_.toLong)
+      }
+    ids(loc, "NOT (d IN (0, 1.5))", 1) shouldBe List(3L, 4L, 5L)
+  }
+
+  it should "report a reversed BETWEEN even when its bounds are the same Double" in {
+    for col <- List("i32", "dec32", "d") do
+      FilterParser
+        .parseWithSchema(s"$col BETWEEN 5.00000000000000000001 AND 5.0", schema)
+        .left
+        .map(_.message)
+        .left
+        .getOrElse("") should include("range is empty")
+  }
+
   "A string literal on a DECIMAL column" should "be rejected by every comparison" in {
     for
       col    <- List("dec32", "dec64", "decbin", "decfix")
@@ -236,5 +306,28 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
     FilterParser.parseWithSchema("dec32 > 1.0e999999999", schema).isLeft shouldBe true
     FilterParser.parseWithSchema("dec32 > 1.0e-999999999", schema).isLeft shouldBe true
     FilterParser.parseWithSchema("dec32 > 1.0e99999999999", schema).isLeft shouldBe true
+  }
+
+  "An exponent without digits" should "be reported as such" in {
+    FilterParser.parseWithSchema("dec32 > 1.5e", schema).left.map(_.message) match
+      case Left(msg) => msg should include("no digits after the exponent")
+      case Right(_)  => fail("expected an error")
+  }
+
+  "A DECIMAL column with an absurd scale or length" should "be rejected instead of expanded" in {
+    val crafted = MessageTypeParser.parseMessageType("""
+      message m {
+        optional binary b (DECIMAL(1000000000,1000000000));
+        optional fixed_len_byte_array(100000000) f (DECIMAL(9,2));
+      }""")
+    for
+      col       <- List("b", "f")
+      condition <- List("> 1", "= 1.5", "IN (1, 2)", "BETWEEN 1 AND 2")
+    do
+      withClue(s"$col $condition") {
+        FilterParser.parseWithSchema(s"$col $condition", crafted).left.map(_.message) match
+          case Left(msg) => msg should include("too wide")
+          case Right(_)  => fail("expected an error")
+      }
   }
 end NumericFilterReadTest

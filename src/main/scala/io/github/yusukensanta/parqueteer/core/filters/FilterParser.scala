@@ -153,7 +153,11 @@ private class FilterParserImpl(schema: Option[MessageType]):
               if i < n && (input(i) == '+' || input(i) == '-') then i += 1
               while i < n && input(i).isDigit do i += 1
             val raw = input.substring(start, i)
-            val d   = Try(new JBigDecimal(raw)).toOption
+            if !raw.last.isDigit then
+              throw new IllegalArgumentException(
+                s"numeric literal '$raw' has no digits after the exponent"
+              )
+            val d = Try(new JBigDecimal(raw)).toOption
             // precision - scale is the position of the first digit relative to the decimal point.
             d.filter(d => Math.abs(d.precision.toLong - d.scale) <= FilterParser.MaxExponent) match
               case Some(v) => buf += Token.Dbl(v)
@@ -475,11 +479,11 @@ private class FilterParserImpl(schema: Option[MessageType]):
 
   // The column as the schema types it, when it holds numbers. Without a schema, or on another
   // column, a numeric literal compares as a Long or Double, by how it is written.
-  private def numericColumn(col: String): Option[NumericColumn] =
+  private def numericColumn(col: String): Either[String, Option[NumericColumn]] =
     schema
       .flatMap(resolveField(_, col))
       .filter(_.isPrimitive)
-      .flatMap(f => NumericColumn.of(col, f.asPrimitiveType()))
+      .fold(Right(None))(f => NumericColumn.of(col, f.asPrimitiveType()))
 
   private def buildComparison(
       col: String,
@@ -526,7 +530,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
 
     v match
       case n: NumericValue =>
-        numericColumn(col).fold(untyped)(nc => Right(nc.compare(op, exact(n))))
+        numericColumn(col).flatMap(_.fold(untyped)(nc => Right(nc.compare(op, exact(n)))))
       case _ => untyped
 
   end buildComparison
@@ -538,22 +542,6 @@ private class FilterParserImpl(schema: Option[MessageType]):
   ): Either[String, Filter] =
     val c                               = Col(col)
     def untyped: Either[String, Filter] = (inexact(low), inexact(high)) match
-      case (l: Long, h: Long) if l > h =>
-        Left(
-          s"Filter parse error: BETWEEN range is empty ($l > $h). Write 'col BETWEEN $h AND $l' for the [$h, $l] range."
-        )
-      case (l: Double, h: Double) if l > h =>
-        Left(
-          s"Filter parse error: BETWEEN range is empty ($l > $h)."
-        )
-      case (l: Long, h: Double) if BigDecimal(l) > BigDecimal(h) =>
-        Left(
-          s"Filter parse error: BETWEEN range is empty ($l > $h)."
-        )
-      case (l: Double, h: Long) if BigDecimal(l) > BigDecimal(h) =>
-        Left(
-          s"Filter parse error: BETWEEN range is empty ($l > $h)."
-        )
       case (l: Long, h: Long)     => Right((c >= l) && (c <= h))
       case (l: Double, h: Double) => Right((c >= l) && (c <= h))
       case (l: Long, h: Double)   =>
@@ -571,9 +559,15 @@ private class FilterParserImpl(schema: Option[MessageType]):
           )
         else Right((c >= l) && (c <= h.toDouble))
 
-    // An empty range is reported the same way with or without a schema.
-    if exact(low).compareTo(exact(high)) > 0 then untyped
-    else numericColumn(col).fold(untyped)(nc => Right(nc.between(exact(low), exact(high))))
+    if exact(low).compareTo(exact(high)) > 0 then
+      val hint = (low, high) match
+        case (l: Long, h: Long) => s" Write 'col BETWEEN $h AND $l' for the [$h, $l] range."
+        case _                  => ""
+      Left(s"Filter parse error: BETWEEN range is empty ($low > $high).$hint")
+    else
+      numericColumn(col).flatMap(
+        _.fold(untyped)(nc => Right(nc.between(exact(low), exact(high))))
+      )
 
   end buildBetween
 
@@ -776,11 +770,12 @@ private class FilterParserImpl(schema: Option[MessageType]):
     val doubles  = values.collect { case d: JBigDecimal => d.doubleValue }
     val booleans = values.collect { case b: Boolean => b }
     val numbers  = values.collect { case n: NumericValue => exact(n) }
-    val typed    = numericColumn(col).filter(_ => numbers.length == values.length)
+    val typed    =
+      if numbers.length == values.length then numericColumn(col) else Right(None)
 
     if strings.length == values.length && strings.nonEmpty && typedStringColumn(col) then
       buildTemporalIn(col, strings)
-    else if typed.isDefined then Right(typed.get.in(numbers))
+    else if typed != Right(None) then typed.map(_.get.in(numbers))
     else if strings.length == values.length then Right(c.in(strings))
     else if longs.length == values.length then Right(c.in(longs))
     else if doubles.length == values.length then Right(c.in(doubles))
