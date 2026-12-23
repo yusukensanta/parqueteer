@@ -63,6 +63,11 @@ jobs:
       - name: Compile
         run: sbt compile
 
+      - name: Smoke-test the staged launcher
+        run: |
+          sbt "Universal / stage"
+          scripts/smoke-test-launcher.sh
+
       - name: Test
         if: matrix.java != '21'
         run: sbt test
