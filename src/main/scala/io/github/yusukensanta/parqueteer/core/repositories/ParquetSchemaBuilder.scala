@@ -40,6 +40,27 @@ private[repositories] object ParquetSchemaBuilder:
       )
     new MessageType("root", fields.asJava)
 
+  /**
+   * What a read of `columns` (None or empty: all) with a filter on `filterColumns` has to read: a filter tests null
+   * for a column the reader does not read, so one left out of `columns` is read too. The second value names those
+   * extra columns, to drop from the decoded rows.
+   */
+  def readSchema(
+      fileSchema: MessageType,
+      columns: Option[List[String]],
+      filterColumns: Set[String]
+  ): (MessageType, Set[String]) =
+    columns.filter(_.nonEmpty) match
+      case None       => (fileSchema, Set.empty)
+      case Some(cols) =>
+        val projected = projectSchema(fileSchema, cols)
+        val extra     = fileSchema.getFields.asScala.toList
+          .filter(f => filterColumns.contains(f.getName) && !projected.containsField(f.getName))
+        if extra.isEmpty then (projected, Set.empty)
+        else
+          val fields = projected.getFields.asScala.toList ++ extra
+          (new MessageType("root", fields.asJava), extra.map(_.getName).toSet)
+
   def buildMessageType(schema: ParquetSchema): MessageType =
     val builder = Types.buildMessage()
     schema.columns.foreach { col =>

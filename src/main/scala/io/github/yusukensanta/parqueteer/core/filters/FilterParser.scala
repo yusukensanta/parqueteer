@@ -48,6 +48,18 @@ object FilterParser:
       case Right(f)  => Right(f)
       case Left(msg) => Left(ParqueteerError.FilterParseError(filterExpr, msg))
 
+  /** As parseWithSchema, with the top-level columns the filter reads. */
+  def parseWithColumns(
+      filterExpr: String,
+      schema: MessageType
+  ): Either[ParqueteerError.FilterParseError, (Filter, Set[String])] =
+    val parser = new FilterParserImpl(Some(schema))
+    parser
+      .parse(filterExpr)
+      .map(_ -> parser.topLevelColumns)
+      .left
+      .map(ParqueteerError.FilterParseError(filterExpr, _))
+
 end FilterParser
 
 private class FilterParserImpl(schema: Option[MessageType]):
@@ -293,7 +305,14 @@ private class FilterParserImpl(schema: Option[MessageType]):
     schema match
       case Some(s) if resolveField(s, col).isEmpty =>
         Left(s"Filter parse error: column '$col' not found in schema")
-      case _ => Right(col)
+      case _ =>
+        columns += col
+        Right(col)
+
+  private val columns = scala.collection.mutable.Set.empty[String]
+
+  /** The top-level columns named so far; for a struct leaf (addr.city), the struct. */
+  def topLevelColumns: Set[String] = columns.map(_.takeWhile(_ != '.')).toSet
 
   private def parseColumnName(): Either[String, String] =
     peek match
