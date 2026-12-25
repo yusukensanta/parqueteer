@@ -95,12 +95,17 @@ private[fuzz] object ParquetMetadataFuzzing:
     val missingPageTypeHeader = e.isInstanceOf[NullPointerException] && frames.headOption.exists {
       f => f.getClassName == PageInspectorClass && f.getMethodName == "describe"
     }
-    inParquetJavaParser || missingPageTypeHeader
+    // A decimal column chunk whose minimum or maximum is an empty byte string.
+    val emptyDecimalStatistic = e.isInstanceOf[NumberFormatException] &&
+      e.getMessage == "Zero length BigInteger" &&
+      frames.exists(_.getClassName.startsWith(StatsComputerClass))
+    inParquetJavaParser || missingPageTypeHeader || emptyDecimalStatistic
 
   private val Parqueteer = "io.github.yusukensanta.parqueteer."
 
-  // PageInspector is private to its package.
+  // Both are private to their package.
   private val PageInspectorClass = Parqueteer + "core.repositories.PageInspector$"
+  private val StatsComputerClass = Parqueteer + "core.repositories.StatsComputer$"
 end ParquetMetadataFuzzing
 
 /**

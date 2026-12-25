@@ -168,13 +168,26 @@ class FuzzTargetsTest extends AnyFlatSpec with Matchers:
   it should "exclude parquet-java's parser errors, but not parqueteer code called by it" in {
     val parser = new StackTraceElement(classOf[Util].getName, "read", "Util.java", 1)
     val ours   = new StackTraceElement(getClass.getName, "callback", "Ours.scala", 1)
-    def thrownAt(frames: StackTraceElement*) =
-      val e = new NullPointerException()
-      e.setStackTrace(frames.toArray)
-      ParquetMetadataFuzzing.isRejection(e)
-    thrownAt(parser, ours) shouldBe true
-    thrownAt(ours, parser, ours) shouldBe false
+    isRejectionAt(new NullPointerException(), parser, ours) shouldBe true
+    isRejectionAt(new NullPointerException(), ours, parser, ours) shouldBe false
   }
+
+  it should "exclude only the known number error in the statistics" in {
+    val stats = new StackTraceElement(
+      "io.github.yusukensanta.parqueteer.core.repositories.StatsComputer$",
+      "minMax",
+      "StatsComputer.scala",
+      1
+    )
+    val known = "Zero length BigInteger"
+    isRejectionAt(new NumberFormatException(known), stats) shouldBe true
+    isRejectionAt(new NumberFormatException("other"), stats) shouldBe false
+    isRejectionAt(new NumberFormatException(known)) shouldBe false
+  }
+
+  private def isRejectionAt(e: Exception, frames: StackTraceElement*): Boolean =
+    e.setStackTrace(frames.toArray)
+    ParquetMetadataFuzzing.isRejection(e)
 
   "TimeLimit" should "fail an input that does not return, with the stack it is stuck in" in {
     val release = new CountDownLatch(1)
