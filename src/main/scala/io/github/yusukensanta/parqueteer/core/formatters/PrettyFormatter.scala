@@ -25,32 +25,22 @@ class PrettyFormatter(
 
   private val tableFormatter = new TableFormatter()
 
+  private object ColorStyle extends TableStyle:
+    override def border(text: String): String                 = colorize(text, Dim)
+    override def header(text: String): String                 = colorize(text, Bold + Cyan)
+    override def cell(text: String, value: CellValue): String = colorizeFormatted(text, value)
+    override def summary(text: String): String                = colorize(text, Green)
+    override def noData(text: String): String                 = colorize(text, Yellow)
+
   override def formatContent(
       content: FileContent,
       schema: Option[ParquetSchema]
   ): String =
-    if !useColors then tableFormatter.formatContent(content, schema)
-    else if content.rows.isEmpty then colorize("No data to display", Yellow)
-    else
-      val rows         = content.rows
-      val columns      = extractColumns(rows, schema)
-      val columnWidths = tableFormatter.calculateColumnWidths(columns, rows)
-
-      val sb = new StringBuilder()
-      sb.append(colorize(tableFormatter.drawTopBorder(columnWidths), Dim))
-      sb.append("\n")
-      sb.append(drawColoredHeaderRow(columns, columnWidths))
-      sb.append("\n")
-      sb.append(colorize(tableFormatter.drawSeparator(columnWidths), Dim))
-      sb.append("\n")
-      rows.foreach { row =>
-        sb.append(drawColoredDataRow(row, columns, columnWidths))
-        sb.append("\n")
-      }
-      sb.append(colorize(tableFormatter.drawBottomBorder(columnWidths), Dim))
-      sb.append("\n")
-      sb.append(colorize(tableFormatter.drawSummary(content), Green))
-      sb.toString
+    tableFormatter.formatContent(
+      content,
+      schema,
+      if useColors then ColorStyle else TableStyle.Plain
+    )
 
   override def formatSchema(schema: ParquetSchema): String =
     if !useColors then tableFormatter.formatSchema(schema)
@@ -150,37 +140,4 @@ class PrettyFormatter(
       case CellValue.Bool(true)                => colorize(formatted, Green)
       case CellValue.Bool(false)               => colorize(formatted, Red)
       case _                                   => colorize(formatted, Reset)
-
-  private def drawColoredHeaderRow(
-      columns: List[String],
-      widths: List[Int]
-  ): String =
-    val paddedValues = columns.zip(widths).map { case (col, width) =>
-      val truncated = tableFormatter.truncate(CellValue.sanitizeInline(col), width)
-      colorize(truncated, Bold + Cyan) + " " * (width - tableFormatter
-        .displayWidth(truncated))
-    }
-    colorize("│", Dim) + paddedValues.mkString(colorize("│", Dim)) + colorize(
-      "│",
-      Dim
-    )
-
-  private def drawColoredDataRow(
-      row: Map[String, CellValue],
-      columns: List[String],
-      widths: List[Int]
-  ): String =
-    val paddedValues =
-      columns.zip(widths).map { case (col, width) =>
-        val cv        = row.getOrElse(col, CellValue.Null)
-        val formatted = tableFormatter.truncate(tableFormatter.formatValue(cv), width)
-        val colored   = colorizeFormatted(formatted, cv)
-        val padding   = " " * (width - tableFormatter.displayWidth(formatted))
-        colored + padding
-      }
-
-    colorize("│", Dim) + paddedValues.mkString(colorize("│", Dim)) + colorize(
-      "│",
-      Dim
-    )
 end PrettyFormatter
