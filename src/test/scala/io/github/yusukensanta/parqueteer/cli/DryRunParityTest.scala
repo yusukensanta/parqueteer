@@ -340,8 +340,8 @@ class DryRunParityTest extends CliTestSupport with TableDrivenPropertyChecks:
         createInput(dir.resolve(s"$name.csv"), Input.Good)
         createInput(dir.resolve(s"$name.parquet"), Input.Good)
       val readOnly = Files.createDirectory(dir.resolve("read-only"))
-      val _ = Files.writeString(readOnly.resolve("out.parquet"), "theirs")
-      val _ = Files.writeString(readOnly.resolve("out.csv"), "theirs")
+      val _        = Files.writeString(readOnly.resolve("out.parquet"), "theirs")
+      val _        = Files.writeString(readOnly.resolve("out.csv"), "theirs")
       readOnly.toFile.setWritable(false)
       try
         assume(!Files.isWritable(readOnly), "needs a user that file permissions apply to")
