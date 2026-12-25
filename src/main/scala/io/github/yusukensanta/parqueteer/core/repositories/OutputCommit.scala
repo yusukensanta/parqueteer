@@ -36,7 +36,8 @@ private[core] object OutputCommit:
    * `create(path, overwrite = false)` only looks for the key when it opens the
    * stream and then uploads unconditionally, which would replace an object
    * created in between; its conditional create makes the upload itself fail
-   * (If-None-Match), unless the user turned it off for a store that lacks it. GCS and ABFS put the condition on their own requests.
+   * (If-None-Match), unless the user turned it off for a store that lacks it.
+   * GCS and ABFS put the condition on their own requests.
    */
   def createNew(location: StorageLocation, conf: Configuration): FSDataOutputStream =
     val path = new HadoopPath(location.path)
