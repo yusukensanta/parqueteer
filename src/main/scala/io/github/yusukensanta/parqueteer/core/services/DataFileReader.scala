@@ -79,7 +79,7 @@ private[services] object DataFileReader:
       f: Iterator[Map[String, CellValue]] => A
   ): Try[A] =
     Using(scala.io.Source.fromFile(path, "UTF-8")) { source =>
-      val records = CsvParser.parseRecordsIncremental(source.getLines())
+      val records = CsvParser.parseRecords(source.reader())
       val rows    = CsvParser.rowsToMaps(records)
       val limited = RowLimiter.limitIterator(rows, maxRows)
       f(limited)
