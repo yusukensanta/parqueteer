@@ -265,7 +265,7 @@ class FilterParserOrderedLiteralTest
     val d1  = LocalDate.parse("2026-01-01").toEpochDay
     val d2  = LocalDate.parse("2026-01-02").toEpochDay
     val str = predicate("""d IN ("2026-01-01", "2026-01-02")""").toString
-    str should startWith("userdefinedbyinstance(d, in(")
+    str should startWith("and(noteq(d, null), userdefinedbyinstance(d, in(")
     str should include(d1.toString)
     str should include(d2.toString)
     str should not include "Binary"
@@ -275,7 +275,7 @@ class FilterParserOrderedLiteralTest
     val ms = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli
     predicate(
       """ts_ms IN ("2026-01-01T00:00:00Z", "1970-01-01T00:00:00.0015Z")"""
-    ).toString shouldBe s"userdefinedbyinstance(ts_ms, in($ms))"
+    ).toString shouldBe s"and(noteq(ts_ms, null), userdefinedbyinstance(ts_ms, in($ms)))"
   }
 
   it should "match nothing when no literal is exact at the column's unit" in {
