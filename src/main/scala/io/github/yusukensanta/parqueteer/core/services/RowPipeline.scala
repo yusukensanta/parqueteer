@@ -4,6 +4,7 @@ import io.github.yusukensanta.parqueteer.core.models.CellValue
 import io.github.yusukensanta.parqueteer.core.util.DaemonThreadFactory
 import java.util.concurrent.{ArrayBlockingQueue, Executors}
 import scala.annotation.nowarn
+import scala.collection.mutable
 
 /**
  * Feeds `consume` every row of every item in `items`, strictly in item
@@ -15,6 +16,13 @@ import scala.annotation.nowarn
  * overlaps with the consumer still draining item N's rows instead of
  * waiting on it, and a producer that gets ahead of the consumer blocks on
  * a full queue rather than buffering unboundedly.
+ *
+ * The bound holds because only a window of `parallelism` items exists at a
+ * time: the item being consumed and the ones right after it. An item gets its
+ * queue and is handed to the pool only when it enters the window, and its
+ * queue is dropped as soon as it has been drained. The window is no larger
+ * than the pool, so a worker blocked on a full queue can never keep the item
+ * the consumer is waiting for from getting a thread.
  *
  * Falls back to a plain sequential loop (no thread pool) when there's only
  * one item or parallelism is 1, so the common case pays no pool setup cost
@@ -58,42 +66,48 @@ object RowPipeline:
   )(
       fetchOne: (A, Map[String, CellValue] => Unit) => Either[E, Long]
   )(consume: Map[String, CellValue] => Unit): Either[E, Long] =
-    val pool = Executors.newFixedThreadPool(
-      parallelism.min(items.size),
+    val window = parallelism.min(items.size)
+    val pool   = Executors.newFixedThreadPool(
+      window,
       new DaemonThreadFactory("parqueteer-file-fetch-ahead")
     )
-    val queues: Vector[ArrayBlockingQueue[Event[E]]] =
-      Vector.fill(items.size)(new ArrayBlockingQueue[Event[E]](queueCapacity))
-    try
-      items.zipWithIndex.foreach { case (item, idx) =>
-        pool.execute { () =>
-          // Every exit path must leave a terminal event on the queue: the
-          // consumer blocks on take() until it sees one, so a throw that
-          // skipped it would hang the run forever.
-          try
-            val terminal: Event[E] =
-              try
-                fetchOne(item, row => queues(idx).put(RowEvent(row))) match
-                  case Right(n)  => DoneEvent(n)
-                  case Left(err) => ErrorEvent(err)
-              catch
-                case ie: InterruptedException => throw ie
-                case t: Throwable             => CrashEvent(t)
-            queues(idx).put(terminal)
-          catch
-            // shutdownNow() interrupted us — while fetching, or while blocked
-            // putting the terminal event on a full queue — because the
-            // consumer already stopped; no one will read this queue again.
-            case _: InterruptedException => Thread.currentThread().interrupt()
-        }
+    def start(item: A): ArrayBlockingQueue[Event[E]] =
+      val queue = new ArrayBlockingQueue[Event[E]](queueCapacity)
+      pool.execute { () =>
+        // Every exit path must leave a terminal event on the queue: the
+        // consumer blocks on take() until it sees one, so a throw that
+        // skipped it would hang the run forever.
+        try
+          val terminal: Event[E] =
+            try
+              fetchOne(item, row => queue.put(RowEvent(row))) match
+                case Right(n)  => DoneEvent(n)
+                case Left(err) => ErrorEvent(err)
+            catch
+              case ie: InterruptedException => throw ie
+              case t: Throwable             => CrashEvent(t)
+          queue.put(terminal)
+        catch
+          // shutdownNow() interrupted us — while fetching, or while blocked
+          // putting the terminal event on a full queue — because the
+          // consumer already stopped; no one will read this queue again.
+          case _: InterruptedException => Thread.currentThread().interrupt()
       }
+      queue
+    end start
+    try
+      val pending = items.iterator
+      // Queues of the items in the window, in item order.
+      val inFlight           = mutable.Queue.fill(window)(start(pending.next()))
       var total              = 0L
-      var idx                = 0
       var failure: Option[E] = None
-      while idx < items.size && failure.isEmpty do
-        queues(idx).take() match
-          case RowEvent(row)   => consume(row)
-          case DoneEvent(n)    => total += n; idx += 1
+      while inFlight.nonEmpty && failure.isEmpty do
+        inFlight.head.take() match
+          case RowEvent(row) => consume(row)
+          case DoneEvent(n)  =>
+            total += n
+            inFlight.dequeue()
+            if pending.hasNext then inFlight.enqueue(start(pending.next()))
           case ErrorEvent(err) => failure = Some(err)
           case CrashEvent(t)   => throw t
       failure.toLeft(total)
