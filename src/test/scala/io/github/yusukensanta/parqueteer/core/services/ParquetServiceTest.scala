@@ -85,6 +85,16 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
 
   end FakeParquetRepository
 
+  // Every schema read waits until a second one is in progress.
+  private def gatedSchemaRepo(): FakeParquetRepository =
+    new FakeParquetRepository():
+      private val bothReading = new java.util.concurrent.CyclicBarrier(2)
+      override def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]] =
+        // Opens only when two schema reads are in progress at once.
+        Try(bothReading.await(20, java.util.concurrent.TimeUnit.SECONDS)).flatMap(_ =>
+          super.readSchemaFields(file)
+        )
+
   // ── Shared fixtures ──────────────────────────────────────────────────────
   private val defaultContent = FileContent(
     rows = List(
@@ -901,6 +911,41 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
     result.isLeft shouldBe true
   }
 
+  it should "read the input schemas concurrently, up to fileParallelism" in {
+    val service = new ParquetService(gatedSchemaRepo())
+    service.mergeFiles(
+      List("/a.parquet", "/b.parquet"),
+      "/out.parquet",
+      WriteConfig(),
+      SchemaMode.Strict,
+      fileParallelism = 2
+    ) shouldBe Right(2L)
+  }
+
+  it should "report the first unreadable schema in input order, whichever fails first" in {
+    val cFailed = new java.util.concurrent.CountDownLatch(1)
+    val repo    = new FakeParquetRepository():
+      override def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]] =
+        file.location.path match
+          case "/b.parquet" =>
+            cFailed.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            Failure(new java.io.FileNotFoundException("/b.parquet"))
+          case "/c.parquet" =>
+            cFailed.countDown()
+            Failure(new java.io.FileNotFoundException("/c.parquet"))
+          case _ => super.readSchemaFields(file)
+    def merge(fileParallelism: Int) = new ParquetService(repo).mergeFiles(
+      List("/a.parquet", "/b.parquet", "/c.parquet"),
+      "/out.parquet",
+      WriteConfig(),
+      SchemaMode.Strict,
+      fileParallelism = fileParallelism
+    )
+    val concurrent = merge(3)
+    concurrent.left.map(_.userMessage).left.getOrElse("") should include("/b.parquet")
+    concurrent.left.map(_.userMessage) shouldBe merge(1).left.map(_.userMessage)
+  }
+
   // ── mergeFiles union required-flag correctness ───────────────────────────
   it should "mark a column optional in union merge when it first appears in a later file" in {
     // file 1 has only column 'a'; file 2 adds column 'b' (REQUIRED in its own schema).
@@ -1253,6 +1298,16 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
       2L
     ) // FakeParquetRepository's streamContent replays defaultContent.rows (1 row) per file
     seen should have length 2
+  }
+
+  it should "read the schemas for its check concurrently, up to fileParallelism" in {
+    val service = new ParquetService(gatedSchemaRepo())
+    service.streamReadMulti(
+      List("/a.parquet", "/b.parquet"),
+      ReadConfig(),
+      SchemaMode.Strict,
+      fileParallelism = 2
+    )(_ => ()) shouldBe Right(2L)
   }
 
   it should "stop early once the running --limit is exhausted across files" in {

@@ -112,7 +112,8 @@ parqueteer read "s3://bucket/2026-*.parquet"
 # Applies to info, validate, stats, metadata, count, schema, merge, and convert — bounds
 # concurrent connections and in-flight memory instead of opening every match
 # at once. For merge/convert, files are fetched ahead of the single output
-# writer rather than all at once, so output order is unaffected.
+# writer rather than all at once, so output order is unaffected. For read, it
+# applies to the schema check before the first row; rows are read one file at a time.
 parqueteer info "s3://bucket/2026-*.parquet" --file-parallelism 8
 parqueteer merge "s3://bucket/2026-*.parquet" merged.parquet --file-parallelism 8
 ```
