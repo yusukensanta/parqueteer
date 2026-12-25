@@ -1,10 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.repositories.{
-  HadoopParquetRepository,
-  ParquetRepository
-}
+import io.github.yusukensanta.parqueteer.core.repositories.ParquetRepository
 import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import org.scalatest.flatspec.AnyFlatSpec
 import java.io.{ByteArrayOutputStream, PrintStream}
@@ -192,6 +189,43 @@ class CommandExecutorTest extends CliTestSupport:
     code shouldBe 0
   }
 
+  private val inspectCommands: List[(String, (String, OutputFormat) => Command)] = List(
+    "InfoCommand"     -> ((path, format) => InfoCommand(path, format)),
+    "SchemaCommand"   -> ((path, format) => SchemaCommand(path, format)),
+    "StatsCommand"    -> ((path, format) => StatsCommand(path, format)),
+    "MetadataCommand" -> ((path, format) => MetadataCommand(path, format)),
+    "CountCommand"    -> ((path, format) => CountCommand(path, format))
+  )
+
+  inspectCommands.foreach { case (label, command) =>
+    label should "render a glob's files like the single file, tagged or in blocks" in {
+      val service                                 = new ParquetService(multiMatchRepo)
+      def run(path: String, format: OutputFormat) = captureStdout(
+        CommandExecutor.execute(command(path, format), service, GlobalOptions())
+      )
+      val paths = List("/data/a.parquet", "/data/b.parquet")
+
+      val (jsonCode, json) = run("/data/*.parquet", OutputFormat.JSON)
+      jsonCode shouldBe 0
+      val single = io.circe.parser.parse(run("/data/a.parquet", OutputFormat.JSON)._2)
+      io.circe.parser.parse(json).map(_.asArray.map(_.toList)) shouldBe single.map { report =>
+        Some(paths.map { path =>
+          io.circe.Json
+            .obj(
+              "path"   -> io.circe.Json.fromString(path),
+              "status" -> io.circe.Json.fromString("ok")
+            )
+            .deepMerge(report)
+        })
+      }
+
+      val (tableCode, table) = run("/data/*.parquet", OutputFormat.Table)
+      tableCode shouldBe 0
+      val text = run("/data/a.parquet", OutputFormat.Table)._2
+      table shouldBe paths.map(path => s"==> $path <==\n$text").mkString("\n")
+    }
+  }
+
   "ValidateCommand" should "aggregate exit code 1 when one matched file is invalid" in {
     val repo = new FakeParquetRepository(
       validateResult = Success(List("corrupt row group"))
@@ -348,8 +382,6 @@ class CommandExecutorTest extends CliTestSupport:
     val repo = new FakeParquetRepository():
       override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
         Success(List(LocalPath("/data/a.parquet"), LocalPath("/data/b.parquet")))
-      override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
-        new HadoopParquetRepository().createOutputStream(location)
     val service = new ParquetService(repo)
     val code    = CommandExecutor.execute(
       ConvertCommand("/data/*.parquet", tmpOut.toString),
@@ -359,6 +391,31 @@ class CommandExecutorTest extends CliTestSupport:
     code shouldBe 0
     val written = java.nio.file.Files.readString(tmpOut)
     written.trim.linesIterator.length shouldBe 2 // 1 row per matched file, 2 files
+  }
+
+  it should "pass --file-parallelism to the schema reads of read, convert and merge" in {
+    val tmpOut = java.nio.file.Files.createTempFile("parqueteer_schema_reads_", ".ndjson")
+    java.nio.file.Files.delete(tmpOut)
+    tmpOut.toFile.deleteOnExit()
+    def run(command: Command): Int =
+      val repo = new FakeParquetRepository():
+        private val bothReading = new java.util.concurrent.CyclicBarrier(2)
+        override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
+          Success(List(LocalPath("/data/a.parquet"), LocalPath("/data/b.parquet")))
+        override def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]] =
+          // Opens only when two schema reads are in progress at once.
+          Try(bothReading.await(20, java.util.concurrent.TimeUnit.SECONDS)).flatMap(_ =>
+            super.readSchemaFields(file)
+          )
+      CommandExecutor.execute(
+        command,
+        new ParquetService(repo),
+        GlobalOptions(quiet = true, fileParallelism = 2)
+      )
+    run(ReadCommand("/data/*.parquet")) shouldBe 0
+    run(ConvertCommand("/data/*.parquet", tmpOut.toString)) shouldBe 0
+    run(ConvertCommand("/data/*.parquet", "/out.parquet")) shouldBe 0
+    run(MergeCommand(List("/data/*.parquet"), "s3://b/o.parquet")) shouldBe 0
   }
 
   it should "reject a glob matching files with different extensions" in {

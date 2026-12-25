@@ -81,11 +81,12 @@ class ParquetService(
   def streamReadMulti(
       paths: List[String],
       readConfig: ReadConfig,
-      schemaMode: SchemaMode
+      schemaMode: SchemaMode,
+      fileParallelism: Int = 1
   )(process: Map[String, CellValue] => Unit): Either[ParqueteerError, Long] =
     for
       _         <- validateFilter(readConfig.filter)
-      _         <- checkSchemaCompatibility(paths, schemaMode)
+      _         <- checkSchemaCompatibility(paths, schemaMode, fileParallelism)
       locations <- parseLocations(paths)
       total     <- streamAllFiles(locations, readConfig)(process)
     yield total
@@ -151,9 +152,10 @@ class ParquetService(
 
   def checkSchemaCompatibility(
       paths: List[String],
-      schemaMode: SchemaMode
+      schemaMode: SchemaMode,
+      fileParallelism: Int = 1
   ): Either[ParqueteerError, Unit] =
-    merges.checkSchemaCompatibility(paths, schemaMode)
+    merges.checkSchemaCompatibility(paths, schemaMode, fileParallelism)
 
   /**
    * Stream parquet → parquet conversion without loading the entire file into

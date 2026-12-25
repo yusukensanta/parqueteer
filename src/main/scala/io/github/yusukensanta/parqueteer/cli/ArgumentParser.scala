@@ -132,7 +132,8 @@ object ArgumentParser:
         )
         .text(
           "Max cloud files fetched concurrently for multi-file/glob commands " +
-            "(info, validate, stats, metadata, count, schema info, merge, convert) — bounds " +
+            "(info, validate, stats, metadata, count, schema info, merge, convert, and the " +
+            "schema check of read) — bounds " +
             "concurrent connections and in-flight memory (default: 4)"
         ),
       opt[String]("color")
