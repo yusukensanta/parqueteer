@@ -44,7 +44,7 @@ jobs:
           echo '1517a0b6c4b9608dc45da8f34bc8290707ed50104ee92662f57808d2c012be54  cs' | sha256sum -c
           chmod +x cs
           ./cs setup --yes --jvm ${{ matrix.java }}
-          echo "$HOME/.local/share/coursier/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/share/coursier/bin" >> "$GITHUB_PATH"
 
       - name: Cache sbt dependencies
         # actions/cache@v5
@@ -56,51 +56,6 @@ jobs:
           key: ${{ runner.os }}-java${{ matrix.java }}-sbt-${{ hashFiles('**/build.sbt', 'project/**') }}
           restore-keys: |
             ${{ runner.os }}-java${{ matrix.java }}-sbt-
-
-      - name: Static analysis (Scalafix)
-        run: sbt "scalafix --check"
-
-      - name: Compile
-        run: sbt compile
-
-      - name: Smoke-test the staged launcher
-        run: |
-          sbt "Universal / stage"
-          scripts/smoke-test-launcher.sh
-
-      - name: Test
-        if: matrix.java != '21'
-        run: sbt test
-
-      - name: Coverage Report
-        if: matrix.java == '21'
-        run: sbt coverage test coverageReport
-
-      - name: Upload Coverage Report
-        if: matrix.java == '21'
-        # actions/upload-artifact@v7.0.1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: coverage-report
-          path: target/scala-*/scoverage-report/
-          if-no-files-found: ignore
-
-      - name: Check formatting
-        run: sbt scalafmtCheckAll
-
-      - name: Generate dependency snapshot (SBOM)
-        if: matrix.java == '21'
-        run: |
-          sbt 'dependencyTree / toFile target/dependency-tree.txt' || \
-            sbt dependencyTree > target/dependency-tree.txt 2>&1
-
-      - name: Upload dependency snapshot
-        if: matrix.java == '21'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: dependency-snapshot
-          path: target/dependency-tree.txt
-          if-no-files-found: ignore
 
       - name: Check architecture boundaries
         run: |
@@ -118,6 +73,45 @@ jobs:
             echo "$UTIL_VIOLATIONS"
             exit 1
           fi
+
+      # One sbt session per leg, cheapest checks first: sbt stops at the first failing command.
+      - name: Check and test
+        if: matrix.java != '21'
+        run: sbt scalafmtCheckAll compile "Universal / stage" test
+
+      # Scalafix runs on this leg only. "Universal / stage" must stay before "coverage",
+      # so that the staged launcher is built from uninstrumented classes.
+      - name: Check and test with coverage
+        if: matrix.java == '21'
+        run: >-
+          sbt scalafmtCheckAll "scalafix --check" compile "Universal / stage"
+          coverage test coverageReport
+
+      - name: Smoke-test the staged launcher
+        run: scripts/smoke-test-launcher.sh
+
+      - name: Upload Coverage Report
+        if: matrix.java == '21'
+        # actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: coverage-report
+          path: target/scala-*/scoverage-report/
+          if-no-files-found: ignore
+
+      - name: Generate dependency snapshot (SBOM)
+        if: matrix.java == '21'
+        run: |
+          sbt 'dependencyTree / toFile target/dependency-tree.txt' || \
+            sbt dependencyTree > target/dependency-tree.txt 2>&1
+
+      - name: Upload dependency snapshot
+        if: matrix.java == '21'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dependency-snapshot
+          path: target/dependency-tree.txt
+          if-no-files-found: ignore
 
   s3-integration:
     name: S3 Integration Tests (RustFS)
@@ -156,7 +150,7 @@ jobs:
           echo '1517a0b6c4b9608dc45da8f34bc8290707ed50104ee92662f57808d2c012be54  cs' | sha256sum -c
           chmod +x cs
           ./cs setup --yes --jvm 21
-          echo "$HOME/.local/share/coursier/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/share/coursier/bin" >> "$GITHUB_PATH"
 
       - name: Cache sbt dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
