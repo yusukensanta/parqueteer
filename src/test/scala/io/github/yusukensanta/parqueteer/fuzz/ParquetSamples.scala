@@ -1,12 +1,11 @@
 package io.github.yusukensanta.parqueteer.fuzz
 
-import org.apache.hadoop.conf.Configuration
-import org.apache.hadoop.fs.Path as HadoopPath
 import org.apache.parquet.column.ParquetProperties.WriterVersion
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.metadata.CompressionCodecName
+import org.apache.parquet.io.LocalOutputFile
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{MessageType, MessageTypeParser}
 import java.nio.ByteBuffer
@@ -77,11 +76,7 @@ private[fuzz] object ParquetSamples:
     val dir = Files.createTempDirectory("parqueteer_fuzz_sample_")
     val out = dir.resolve("sample.parquet")
     try
-      // The raw local file system writes no .crc file next to the output.
-      val conf = new Configuration()
-      conf.set("fs.file.impl", "org.apache.hadoop.fs.RawLocalFileSystem")
-      val builder =
-        ExampleParquetWriter.builder(new HadoopPath(out.toUri)).withType(schema).withConf(conf)
+      val builder = ExampleParquetWriter.builder(new LocalOutputFile(out)).withType(schema)
       Using.resource(configure(builder).build()) { writer =>
         val groups = new SimpleGroupFactory(schema)
         (0 until rows).foreach { i =>

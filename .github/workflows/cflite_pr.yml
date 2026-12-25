@@ -36,7 +36,7 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 180
+          fuzz-seconds: 270 # shared by all targets, 45 s for each of the six
           mode: code-change
           sanitizer: address
           output-sarif: false
