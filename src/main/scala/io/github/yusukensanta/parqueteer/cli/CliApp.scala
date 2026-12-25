@@ -117,7 +117,7 @@ object CliApp:
         .filter(commandMatches(_, args))
         .maxByOption(_.length)
 
-  private def run(config: ArgumentParser.Config): Int =
+  private[cli] def run(config: ArgumentParser.Config): Int =
     config.command match
       case None =>
         println(HelpFormatter.topLevelHelp())
@@ -128,7 +128,8 @@ object CliApp:
             .loadConfig(config.globalOptions.configPath) match
             case scala.util.Success(c) => c
             case scala.util.Failure(e) =>
-              if !config.globalOptions.quiet then
+              // `config --validate` reports the same problem itself, as an error.
+              if !config.globalOptions.quiet && cmd != ConfigCommand(validate = true) then
                 System.err.println(
                   s"[parqueteer] warning: could not load config: ${CredentialRedactor
                       .redact(Option(e.getMessage).getOrElse("unknown error"))}; using defaults"
