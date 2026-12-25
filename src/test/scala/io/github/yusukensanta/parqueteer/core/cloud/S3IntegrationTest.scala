@@ -376,7 +376,10 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     val manager = new S3CredentialManager():
       override def env(name: String): Option[String] =
         if name == S3CredentialManager.ConditionalCreateVar then Some("false") else super.env(name)
-    val stream = OutputCommit.createNew(out, manager.configureHadoop(out).get)
+    val conf = manager.configureHadoop(out).get
+    // The other tests' file system for this bucket is cached, with conditional creates on.
+    conf.setBoolean("fs.s3a.impl.disable.cache", true)
+    val stream = OutputCommit.createNew(out, conf)
     stream.write("mine".getBytes("UTF-8"))
     putTheirs(outKey)
     stream.close()
