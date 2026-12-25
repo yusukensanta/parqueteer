@@ -99,24 +99,6 @@ class NestedSchemaBuilderTest extends AnyFlatSpec with Matchers:
     List("m", "r", "sm").foreach(typeOf(_) shouldBe None)
   }
 
-  "needsGroupDecoding" should "be true for a nested repeated field and false for structs, MAPs and top-level repeated fields" in {
-    def needs(fields: String) =
-      ParquetSchemaBuilder.needsGroupDecoding(
-        MessageTypeParser.parseMessageType(s"message m { $fields }")
-      )
-    needs(
-      "optional group l (LIST) { repeated group list { optional int32 element; } }"
-    ) shouldBe true
-    needs("optional group s { optional group t { repeated int32 c; } }") shouldBe true
-    needs(
-      "optional int32 a; optional group s { optional group t { optional int32 c; } }"
-    ) shouldBe false
-    needs(
-      "optional group m (MAP) { repeated group key_value { required binary key (STRING); optional int32 value; } }"
-    ) shouldBe false
-    needs("repeated int32 a; repeated group r { repeated int32 c; }") shouldBe false
-  }
-
   "inferSchemaFromRows" should "infer nested types and render them as write types" in {
     val rows = List(
       Map(

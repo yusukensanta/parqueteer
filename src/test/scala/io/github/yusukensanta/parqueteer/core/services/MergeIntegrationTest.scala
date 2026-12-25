@@ -410,4 +410,55 @@ class MergeIntegrationTest extends AnyFlatSpec with Matchers:
     calls(1)._1 shouldBe 2
     calls(0)._2 shouldBe 2
   }
+
+  // A dataset directory as pyarrow and Hadoop jobs write it: the row groups in `_metadata`
+  // point at the data files, so reading them from `_metadata` itself fails.
+  @scala.annotation.nowarn("cat=deprecation")
+  private def writeSummaryFiles(dir: java.nio.file.Path, names: List[String]): Unit =
+    import org.apache.hadoop.fs.Path as HadoopPath
+    import org.apache.parquet.hadoop.util.HadoopInputFile
+    import org.apache.parquet.hadoop.{Footer, ParquetFileReader, ParquetFileWriter}
+    import scala.jdk.CollectionConverters.*
+    val conf    = new org.apache.hadoop.conf.Configuration()
+    val root    = new HadoopPath(dir.toUri)
+    val footers = names.map { name =>
+      val path = new HadoopPath(root, name)
+      scala.util.Using.resource(ParquetFileReader.open(HadoopInputFile.fromPath(path, conf)))(r =>
+        new Footer(path, r.getFooter)
+      )
+    }
+    ParquetFileWriter.writeMetadataFile(conf, root, footers.asJava)
+    // Hadoop's local file system adds checksum files, which `*` would match too.
+    List("._metadata.crc", "._common_metadata.crc").foreach(n =>
+      Files.deleteIfExists(dir.resolve(n))
+    )
+
+  "A glob over a directory with summary files" should "read, merge and count the data files only" taggedAs MergeIntegrationTest in {
+    val dir   = Files.createTempDirectory("parqueteer_summary_")
+    val names = List("p0.parquet", "p1.parquet")
+    try
+      names.zip(List(data1, data2)).foreach { (name, rows) =>
+        repo.writeContent(LocalPath(dir.resolve(name).toString), rows, None).get
+      }
+      writeSummaryFiles(dir, names)
+      Files.exists(dir.resolve("_metadata")) shouldBe true
+      Files.exists(dir.resolve("_common_metadata")) shouldBe true
+
+      val paths = service.resolveGlob(dir.resolve("*").toString).toOption.get
+      paths shouldBe names.map(dir.resolve(_).toString)
+      paths.flatMap(p =>
+        repo.readContent(ParquetFile(LocalPath(p)), ReadConfig()).get.rows
+      ) shouldBe data1 ++ data2
+      val out = tempFile().getAbsolutePath
+      service.mergeFiles(paths, out, WriteConfig(), SchemaMode.Strict) shouldBe Right(4L)
+      repo.readContent(ParquetFile(LocalPath(out)), ReadConfig()).get.rows shouldBe data1 ++ data2
+
+      // Named without a glob, the summary file is still opened: its footer lists every row.
+      val summary = dir.resolve("_metadata").toString
+      service.resolveGlob(summary) shouldBe Right(List(summary))
+      service.getFileInfo(summary).toOption.get.rowGroups.map(_.rowCount).sum shouldBe 4L
+    finally
+      scala.util.Using.resource(Files.list(dir))(_.forEach(Files.delete(_)))
+      Files.delete(dir)
+  }
 end MergeIntegrationTest
