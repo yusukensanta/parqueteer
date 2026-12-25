@@ -1,9 +1,10 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
+import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 
-/** Error reporting and output-path checks shared by every command handler. */
+/** Path resolution, error reporting and output-path checks shared by every command handler. */
 private[cli] object CommandSupport:
 
   private[cli] def reportError(
@@ -30,6 +31,22 @@ private[cli] object CommandSupport:
           )
         case _ => ()
     error.exitCode
+
+  /**
+   * Expands a possibly-glob `path` and routes to the single-file handler for
+   * exactly one match, or the multi-file handler otherwise. Resolution errors
+   * (bad location, no glob match) are reported with `errorPrefix`.
+   */
+  private[cli] def withResolvedPaths(
+      service: ParquetService,
+      path: String,
+      errorPrefix: String,
+      globalOptions: GlobalOptions
+  )(single: String => Int, multi: List[String] => Int): Int =
+    service.resolveGlob(path) match
+      case Left(error)      => reportError(errorPrefix, globalOptions)(error)
+      case Right(List(one)) => single(one)
+      case Right(paths)     => multi(paths)
 
   private[cli] def warnIfSchemaModeNoop(
       schemaMode: SchemaMode,
