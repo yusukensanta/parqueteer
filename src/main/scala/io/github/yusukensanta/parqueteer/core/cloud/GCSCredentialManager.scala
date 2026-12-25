@@ -1,9 +1,8 @@
 package io.github.yusukensanta.parqueteer.core.cloud
 
 import io.github.yusukensanta.parqueteer.core.models.{GCSLocation, StorageLocation}
-import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
+import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, SafeLogger}
 import org.apache.hadoop.conf.Configuration
-import org.slf4j.LoggerFactory
 import scala.util.{Failure, Success, Try}
 import java.nio.file.{Files, Paths}
 
@@ -22,7 +21,7 @@ private object GCSTuning:
   val BatchThreads        = "15"
 
 class GCSCredentialManager extends CloudCredentialManager:
-  private val logger = LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   override def configureHadoop(
       location: StorageLocation
@@ -101,8 +100,8 @@ class GCSCredentialManager extends CloudCredentialManager:
       case Failure(error) =>
         conf.set("fs.gs.auth.type", "APPLICATION_DEFAULT")
         logger.warn(
-          "Using application default credentials: {}",
-          CredentialRedactor.redact(Option(error.getMessage).getOrElse(""))
+          "Using application default credentials: " +
+            CredentialRedactor.redact(Option(error.getMessage).getOrElse(""))
         )
 
   private val ServiceAccountType = """"type"\s*:\s*"service_account"""".r

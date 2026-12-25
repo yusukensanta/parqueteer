@@ -34,7 +34,22 @@ class InspectCommandsTest extends CliTestSupport:
 
   // ── executeValidate ────────────────────────────────────────────────────
 
-  "executeValidate" should "return 0 for valid file" in {
+  "executeValidate" should "sanitize the issues, which quote parquet-mr's messages" in {
+    val repo = new FakeParquetRepository(
+      validateResult = Success(List("bad column a\u001b[2J\u009b\u202e\rb"))
+    )
+    val (code, out) = captureStdout {
+      InspectCommands.executeValidate(
+        newService(repo),
+        ValidateCommand("/tmp/a.parquet"),
+        defaultOpts
+      )
+    }
+    code shouldBe 1
+    out should include("  - bad column a[2J b\n")
+  }
+
+  it should "return 0 for valid file" in {
     InspectCommands.executeValidate(
       newService(),
       ValidateCommand("/tmp/test.parquet", verbose = false, deep = false),

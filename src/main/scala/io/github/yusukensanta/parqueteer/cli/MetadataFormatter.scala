@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.util.ByteFormatter
+import io.github.yusukensanta.parqueteer.core.util.{ByteFormatter, TerminalText}
 import io.circe.Json
 import io.circe.syntax.*
 import io.github.yusukensanta.parqueteer.core.formatters.JSONFormatter.given
@@ -104,7 +104,9 @@ private[cli] object MetadataFormatter:
     def line(cells: List[String]): String =
       cols
         .zip(cells)
-        .map { case (c, v) => s"%${if c.rightAligned then "" else "-"}${c.width}s".format(v) }
+        .map { case (c, v) =>
+          s"%${if c.rightAligned then "" else "-"}${c.width}s".format(oneLine(v))
+        }
         .mkString(" ")
         .stripTrailing()
     val header = line(cols.map(_.title))
@@ -187,7 +189,7 @@ private[cli] object MetadataFormatter:
         else
           e.sortingColumns
             .map(sc =>
-              s"${sc.column} ${if sc.descending then "DESC" else "ASC"} NULLS ${
+              s"${oneLine(sc.column)} ${if sc.descending then "DESC" else "ASC"} NULLS ${
                   if sc.nullsFirst then "FIRST" else "LAST"
                 }"
             )
@@ -244,7 +246,7 @@ private[cli] object MetadataFormatter:
     rg.columns.flatMap { c =>
       val index = c.pageIndex.toList.map { pi =>
         List(
-          s"Row Group ${rg.index} / ${c.path}: column & offset index (boundary order ${pi.boundaryOrder
+          s"Row Group ${rg.index} / ${oneLine(c.path)}: column & offset index (boundary order ${pi.boundaryOrder
               .getOrElse("n/a")})",
           renderTable(
             pageIndexCols,
@@ -265,7 +267,7 @@ private[cli] object MetadataFormatter:
       }
       val headers = c.pages.toList.map { ps =>
         List(
-          s"Row Group ${rg.index} / ${c.path}: ${ps.size} page headers",
+          s"Row Group ${rg.index} / ${oneLine(c.path)}: ${ps.size} page headers",
           renderTable(
             pageHeaderCols,
             ps.map { p =>
@@ -372,7 +374,7 @@ private[cli] object MetadataFormatter:
     // The report is plain text (no color codes of our own), and most of it —
     // key-value metadata, created-by, column paths, min/max statistics — is
     // read from the file footer, so strip terminal control codes in one place.
-    CellValue.sanitizeTerminal(
+    TerminalText.multiLine(
       (List(fileSection, keyValueSection, schemaSection, columnSection) ++ rowGroupSections ++
         extendedSections ++ pageSections :+ legend)
         .map(_.mkString("\n"))

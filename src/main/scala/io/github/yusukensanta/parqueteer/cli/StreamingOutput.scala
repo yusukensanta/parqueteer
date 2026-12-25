@@ -124,8 +124,9 @@ private[cli] object StreamingOutput:
       case (Right(_), Some(ex))  => Left(ParqueteerError.IOError(ex))
       case (Left(err), Some(ex)) =>
         System.err.println(
-          s"[parqueteer] warning: error flushing output: ${CredentialRedactor
-              .redact(Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName))}"
+          s"[parqueteer] warning: error flushing output: ${ParqueteerError.sanitizeMessage(
+              CredentialRedactor.redact(Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName))
+            )}"
         )
         Left(err)
       case (Left(err), None)    => Left(err)

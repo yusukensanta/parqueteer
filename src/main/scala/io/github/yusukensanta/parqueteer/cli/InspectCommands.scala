@@ -112,7 +112,9 @@ private[cli] object InspectCommands:
       else
         List(
           Failed(
-            (s"✗ File $path has issues:" :: result.issues.map(i => s"  - $i")).mkString("\n"),
+            // An issue quotes parquet-mr's message, which can hold column names.
+            (s"✗ File $path has issues:" ::
+              result.issues.map(i => s"  - ${ParqueteerError.sanitizeMessage(i)}")).mkString("\n"),
             1
           )
         )

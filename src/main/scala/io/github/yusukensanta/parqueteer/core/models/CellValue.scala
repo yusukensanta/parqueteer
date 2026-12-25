@@ -1,5 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.models
 
+import io.github.yusukensanta.parqueteer.core.util.TerminalText
+
 /**
  * A typed cell from a Parquet row. Each variant maps to a Parquet
  * logical/primitive type and carries the decoded JVM value.
@@ -53,16 +55,13 @@ object CellValue:
 
   // Strips terminal-control codes from an arbitrary string (for column names etc.).
   // Keeps tab/LF/CR; removes other C0 controls (incl. ESC 0x1B), DEL (0x7F), C1 (0x80-0x9F).
-  def sanitizeTerminal(s: String): String =
-    if s.exists(isControlCode) then s.filterNot(isControlCode) else s
+  def sanitizeTerminal(s: String): String = TerminalText.stripControls(s)
 
   // For single-line fields read from a file (column names, created_by,
-  // key-value metadata, statistics): also turns tab/CR/LF into spaces. A CR
-  // in a footer string can overwrite what the terminal already shows on that
-  // line, and a LF splits a table row.
-  def sanitizeInline(s: String): String =
-    val t = sanitizeTerminal(s)
-    if t.exists(isLineBreakOrTab) then t.map(c => if isLineBreakOrTab(c) then ' ' else c) else t
+  // key-value metadata, statistics): also turns tab/CR/LF into spaces and drops
+  // bidirectional overrides. A CR in a footer string can overwrite what the
+  // terminal already shows on that line, and a LF splits a table row.
+  def sanitizeInline(s: String): String = TerminalText.singleLine(s)
 
   // For a table or pretty cell: like sanitizeTerminal, but shows tab, LF and
   // CR as the escapes \t, \n and \r, so a value stays on its row and its width
@@ -81,9 +80,4 @@ object CellValue:
       sb.toString
 
   private def isLineBreakOrTab(c: Char): Boolean = c == '\t' || c == '\n' || c == '\r'
-
-  private def isControlCode(c: Char): Boolean =
-    (c < ' ' && c != '\t' && c != '\n' && c != '\r') ||
-      c == '\u007F' ||
-      (c >= '\u0080' && c <= '\u009F')
 end CellValue

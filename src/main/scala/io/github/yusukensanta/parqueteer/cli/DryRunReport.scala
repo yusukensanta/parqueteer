@@ -1,5 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
+import io.github.yusukensanta.parqueteer.core.util.TerminalText
+
 /**
  * The "Dry run: would …" summary printed by write, convert and merge: a
  * title line, then indented lines that are either a `Label: value` field
@@ -16,7 +18,8 @@ final private[cli] case class DryRunReport(action: String, lines: List[DryRunRep
       case Line.Field(label, value) => s"  ${(label + ":").padTo(labelWidth + 2, ' ')}$value"
       case Line.Detail(text)        => s"  $text"
     }
-    (s"Dry run: would $action" :: body).mkString("\n")
+    // The values hold column names of the input (CLAUDE.md rule 6).
+    TerminalText.multiLine((s"Dry run: would $action" :: body).mkString("\n"))
 
   /** Prints the report to stdout; a dry run always exits 0. */
   def print(): Int =
@@ -29,5 +32,6 @@ private[cli] object DryRunReport:
     case Field(label: String, value: String)
     case Detail(text: String)
 
-  def field(label: String, value: Any): Line = Line.Field(label, value.toString)
-  def detail(text: String): Line             = Line.Detail(text)
+  def field(label: String, value: Any): Line =
+    Line.Field(label, TerminalText.singleLine(value.toString))
+  def detail(text: String): Line = Line.Detail(text)

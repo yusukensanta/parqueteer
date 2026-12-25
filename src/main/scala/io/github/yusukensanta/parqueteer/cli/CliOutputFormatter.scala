@@ -8,6 +8,7 @@ import io.github.yusukensanta.parqueteer.core.models.{
   RowGroupInfo,
   SchemaDiff
 }
+import io.github.yusukensanta.parqueteer.core.util.TerminalText
 import io.circe.Json
 import io.circe.syntax.*
 import io.github.yusukensanta.parqueteer.core.formatters.JSONFormatter.given
@@ -176,7 +177,7 @@ private[cli] object CliOutputFormatter:
         sb.append(s"= ${diff.unchanged.map(CellValue.sanitizeInline).mkString(", ")}")
 
     // Column names come from the files' footers; strip terminal control codes.
-    CellValue.sanitizeTerminal(sb.toString.stripTrailing())
+    TerminalText.multiLine(sb.toString.stripTrailing())
 
   end formatSchemaDiffTable
 

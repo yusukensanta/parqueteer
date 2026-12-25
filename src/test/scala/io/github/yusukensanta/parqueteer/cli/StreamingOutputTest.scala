@@ -186,4 +186,24 @@ class StreamingOutputTest extends CliTestSupport:
     val result = StreamingOutput.runWithDeferredBeginMulti(writer, reads, parallelism = 3)
     result shouldBe Left(err)
   }
+
+  it should "sanitize the flush error it prints next to a failed read" in {
+    val writer = new io.github.yusukensanta.parqueteer.core.formatters.RowStreamWriter:
+      override def writeRow(row: Map[String, CellValue]): Unit = ()
+      override def end(): Unit = throw new java.io.IOException("bad 'a\u001b[2J\u009b\u202e\rb'")
+    val failure       = ParqueteerError.FileNotFound("/b.parquet")
+    val (result, err) = captureStderr {
+      StreamingOutput.runWithDeferredBeginMulti(
+        writer,
+        List(
+          process =>
+            process(Map.empty); Right(1L)
+          ,
+          _ => Left(failure)
+        )
+      )
+    }
+    result shouldBe Left(failure)
+    err.stripLineEnd should endWith("error flushing output: bad 'a[2J b'")
+  }
 end StreamingOutputTest

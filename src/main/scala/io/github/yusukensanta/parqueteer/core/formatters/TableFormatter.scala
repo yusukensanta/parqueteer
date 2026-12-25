@@ -157,7 +157,7 @@ class TableFormatter extends OutputFormatter:
             col.fieldId.fold("-")(_.toString),
             col.groups.flatMap(_.annotation).mkString(", ") match
               case "" => "-"
-              case s  => s
+              case s  => CellValue.sanitizeInline(s)
           ),
           widths
         )

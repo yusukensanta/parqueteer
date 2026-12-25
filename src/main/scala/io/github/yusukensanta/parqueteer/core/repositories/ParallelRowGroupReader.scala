@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, ReadConfig}
-import io.github.yusukensanta.parqueteer.core.util.{DaemonThreadFactory, RowLimiter}
+import io.github.yusukensanta.parqueteer.core.util.{DaemonThreadFactory, RowLimiter, SafeLogger}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path as HadoopPath
 import org.apache.parquet.column.page.PageReadStore
@@ -12,7 +12,6 @@ import org.apache.parquet.hadoop.ParquetFileReader
 import org.apache.parquet.hadoop.metadata.{BlockMetaData, ParquetMetadata}
 import org.apache.parquet.ParquetReadOptions
 import org.apache.parquet.schema.MessageType
-import org.slf4j.LoggerFactory
 import scala.concurrent.{Await, ExecutionContext, Future}
 import java.util.concurrent.{ExecutorService, Executors, TimeoutException}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
@@ -21,7 +20,7 @@ import scala.util.Using
 
 private[repositories] object ParallelRowGroupReader:
 
-  private val logger = LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   private type Row = Map[String, CellValue]
 

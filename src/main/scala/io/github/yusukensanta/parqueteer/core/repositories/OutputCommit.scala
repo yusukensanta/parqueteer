@@ -2,7 +2,7 @@ package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.cloud.S3CredentialManager
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
+import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, SafeLogger}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{Abortable, FSDataOutputStream, Path as HadoopPath, StreamCapabilities}
 import org.apache.hadoop.fs.Options.CreateFileOptionKeys.FS_OPTION_CREATE_CONDITIONAL_OVERWRITE
@@ -29,7 +29,7 @@ import scala.util.matching.Regex
  *     unless ABFS reports that it is gone or was changed by someone else.
  */
 private[core] object OutputCommit:
-  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   /**
    * Creates a new file through Hadoop, never overwriting. S3A's plain

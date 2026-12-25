@@ -20,7 +20,7 @@ import scala.jdk.CollectionConverters.*
 private[repositories] object ParquetRecordDecoder:
 
   private val logger =
-    org.slf4j.LoggerFactory.getLogger(getClass)
+    io.github.yusukensanta.parqueteer.core.util.SafeLogger(getClass)
 
   private val warnedVariants =
     io.github.yusukensanta.parqueteer.core.util.BoundedWarnSet()

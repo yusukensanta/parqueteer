@@ -1,6 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.*
+import io.github.yusukensanta.parqueteer.core.util.SafeLogger
 import org.apache.parquet.schema.{
   GroupType,
   LogicalTypeAnnotation,
@@ -14,7 +15,7 @@ import scala.jdk.CollectionConverters.*
 import java.util.Locale
 
 private[repositories] object ParquetSchemaBuilder:
-  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   def projectSchema(
       fileSchema: MessageType,
@@ -34,9 +35,8 @@ private[repositories] object ParquetSchemaBuilder:
     val unmatched = columns.filterNot(schemaNames.contains)
     if unmatched.nonEmpty then
       logger.warn(
-        "--columns requested {} which do not exist in the file and will be silently dropped; available columns: {}",
-        unmatched.mkString(", "),
-        schemaNames.mkString(", ")
+        s"--columns requested ${unmatched.mkString(", ")} which do not exist in the file and will be " +
+          s"silently dropped; available columns: ${schemaNames.mkString(", ")}"
       )
     new MessageType("root", fields.asJava)
 
@@ -343,10 +343,7 @@ private[repositories] object ParquetSchemaBuilder:
         if widened == TypeRank.String && ra != TypeRank.String && warned.add(path)
         then
           logger.warn(
-            "column '{}' has mixed types ({} and {}) — falling back to STRING",
-            path,
-            ra,
-            rb
+            s"column '$path' has mixed types ($ra and $rb) — falling back to STRING"
           )
         Inferred.Prim(widened, sa.max(sb), ia.max(ib))
       case (Inferred.Obj(fa), Inferred.Obj(fb)) =>
@@ -359,11 +356,8 @@ private[repositories] object ParquetSchemaBuilder:
       case _                                         =>
         if warned.add(path) then
           logger.warn(
-            "column '{}' mixes {} and {} values — falling back to STRING; " +
-              "objects and arrays in it are written as JSON text",
-            path,
-            kindName(a),
-            kindName(b)
+            s"column '$path' mixes ${kindName(a)} and ${kindName(b)} values — falling back to STRING; " +
+              "objects and arrays in it are written as JSON text"
           )
         Inferred.Prim(TypeRank.String, 0, 0)
 
@@ -398,8 +392,7 @@ private[repositories] object ParquetSchemaBuilder:
         if fields.isEmpty then
           if warned.add(path) then
             logger.warn(
-              "column '{}' only holds empty objects — writing it as STRING (JSON text)",
-              path
+              s"column '$path' only holds empty objects — writing it as STRING (JSON text)"
             )
           primitiveOf(name, TypeRank.String)
         else

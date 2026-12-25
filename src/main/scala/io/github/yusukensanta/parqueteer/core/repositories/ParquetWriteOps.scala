@@ -1,6 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, CompressionType, ParqueteerError}
+import io.github.yusukensanta.parqueteer.core.util.SafeLogger
 import org.apache.parquet.hadoop.metadata.CompressionCodecName
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{
@@ -17,7 +18,7 @@ import org.apache.parquet.example.data.Group
 import java.util.Locale
 
 private[repositories] object ParquetWriteOps:
-  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   private val decimalCoercionWarnedCols =
     io.github.yusukensanta.parqueteer.core.util.BoundedWarnSet()

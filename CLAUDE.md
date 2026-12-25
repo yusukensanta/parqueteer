@@ -53,7 +53,7 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
 3. Every behaviour change ships with tests (ScalaTest; ScalaCheck for properties).
 4. `.gitignore` ignores `*.md` except a listed few: a new tracked doc needs its own `!path` entry.
 5. parqueteer never overwrites an output: a write path refuses an existing output before writing (`OutputExists`, exit 8), through `StreamWriteSupport.refuseExistingOutput` or an equivalent check, and a failed write deletes its partial output. New outputs are committed or discarded through `OutputCommit`, which never deletes a file that may be another writer's: after a failed upload to S3 or GCS the path is left alone.
-6. Strings from a file's footer (column names, `created_by`, key-value metadata, statistics) pass through `CellValue.sanitizeTerminal` or `sanitizeInline` before they reach a terminal.
+6. Strings from a file's footer (column names, `created_by`, key-value metadata, statistics) pass through `CellValue.sanitizeTerminal` or `sanitizeInline` before they reach a terminal. Log only through `SafeLogger` (or `Warnings.emit`), which sanitizes the message; `ParqueteerError.userMessage` is sanitized too.
 7. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
 
 ## Workflow

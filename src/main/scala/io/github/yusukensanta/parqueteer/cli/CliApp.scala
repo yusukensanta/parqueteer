@@ -4,12 +4,11 @@ import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import io.github.yusukensanta.parqueteer.core.repositories.HadoopParquetRepository
 import io.github.yusukensanta.parqueteer.core.models.{GlobalOptions, ParqueteerError}
 import io.github.yusukensanta.parqueteer.config.{AppConfig, ConfigurationManager, EnvConfig}
-import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
+import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, SafeLogger, TerminalText}
 import scopt.OParser
-import org.slf4j.LoggerFactory
 
 object CliApp:
-  private val logger = LoggerFactory.getLogger(getClass)
+  private val logger = SafeLogger(getClass)
 
   def main(args: Array[String]): Unit =
     // Route JUL (used by GCS Hadoop connector) through SLF4J so
@@ -134,8 +133,10 @@ object CliApp:
               // `config --validate` reports the same problem itself, as an error.
               if !config.globalOptions.quiet && cmd != ConfigCommand(validate = true) then
                 System.err.println(
-                  s"[parqueteer] warning: could not load config: ${CredentialRedactor
-                      .redact(Option(e.getMessage).getOrElse("unknown error"))}; using defaults"
+                  TerminalText.multiLine(
+                    s"[parqueteer] warning: could not load config: ${CredentialRedactor
+                        .redact(Option(e.getMessage).getOrElse("unknown error"))}; using defaults"
+                  )
                 )
               AppConfig()
           val opts         = applyAppConfig(config.globalOptions, appConfig)
@@ -154,10 +155,12 @@ object CliApp:
                   .redact(Option(e.getMessage).getOrElse(e.getClass.getName))}"
             )
             System.err.println(
-              s"Error: ${CredentialRedactor.redact(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))}"
+              TerminalText.multiLine(
+                s"Error: ${CredentialRedactor.redact(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))}"
+              )
             )
             if config.globalOptions.verbose then
-              System.err.println(CredentialRedactor.redactThrowable(e))
+              System.err.println(TerminalText.multiLine(CredentialRedactor.redactThrowable(e)))
             ParqueteerError.IOError(e).exitCode
 
   private[cli] def applyAppConfig(

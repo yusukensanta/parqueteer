@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.models
 
-import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
+import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, TerminalText}
 import scala.util.Try
 
 /**
@@ -26,13 +26,11 @@ object ParqueteerError:
 
   /**
    * Makes error text safe for a terminal: strips control codes (ESC, BEL, C1)
-   * and turns CR into a space, so a CR in a column name can't move the cursor
-   * back and overwrite the visible error. LF and tab stay, because messages use
-   * LF to separate the error from its hint.
+   * and bidirectional overrides, and turns CR into a space, so a CR in a column
+   * name can't move the cursor back and overwrite the visible error. LF and tab
+   * stay, because messages use LF to separate the error from its hint.
    */
-  def sanitizeMessage(s: String): String =
-    val t = CellValue.sanitizeTerminal(s)
-    if t.indexOf('\r') >= 0 then t.replace('\r', ' ') else t
+  def sanitizeMessage(s: String): String = TerminalText.multiLine(s)
 
   case class FileNotFound(path: String) extends ParqueteerError:
     val exitCode = 3
