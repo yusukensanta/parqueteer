@@ -119,6 +119,22 @@ class CommandSupportTest extends CliTestSupport:
       java.nio.file.Files.delete(tmpDir)
   }
 
+  it should "leave an existing output in a read-only directory to the OutputExists check" in {
+    val tmpDir   = java.nio.file.Files.createTempDirectory("pqt-test")
+    val existing = java.nio.file.Files.writeString(tmpDir.resolve("out.parquet"), "keep")
+    tmpDir.toFile.setWritable(false)
+    try
+      assume(!java.nio.file.Files.isWritable(tmpDir), "running as root")
+      CommandSupport.checkOutputWritable(existing.toString) shouldBe Right(())
+      CommandSupport
+        .checkOutputWritable(tmpDir.resolve("new.parquet").toString)
+        .isLeft shouldBe true
+    finally
+      tmpDir.toFile.setWritable(true)
+      java.nio.file.Files.delete(existing)
+      java.nio.file.Files.delete(tmpDir)
+  }
+
   // ── reportError branch coverage ────────────────────────────────────────
 
   it should "suppress error output when quiet" in {

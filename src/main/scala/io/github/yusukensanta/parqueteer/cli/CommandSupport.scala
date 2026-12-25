@@ -60,7 +60,14 @@ private[cli] object CommandSupport:
   private[cli] def checkOutputWritable(
       outputPath: String
   ): Either[ParqueteerError, Unit] =
-    if StorageLocationParser.hasCloudScheme(outputPath) then Right(())
+    // An output that already exists is refused with OutputExists (exit 8) by every write path's
+    // own check, so its directory's permissions must not turn that into an I/O error first.
+    if StorageLocationParser.hasCloudScheme(outputPath) ||
+      java.nio.file.Files.exists(
+        java.nio.file.Paths.get(outputPath),
+        java.nio.file.LinkOption.NOFOLLOW_LINKS
+      )
+    then Right(())
     else
       val parent = java.nio.file.Paths.get(outputPath).toAbsolutePath.getParent
       // Files.isWritable performs a real access() check via the filesystem
