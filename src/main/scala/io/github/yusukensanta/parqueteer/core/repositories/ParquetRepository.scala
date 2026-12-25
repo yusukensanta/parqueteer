@@ -19,6 +19,13 @@ trait ParquetRepository:
       file: ParquetFile
   ): Try[(ParquetSchema, FileMetadata, List[RowGroupInfo])]
 
+  /**
+   * Writes a new parquet file. Never overwrites: fails with an
+   * OutputExistsException when something already exists at `location`, also
+   * when it appeared while this write ran. After any other failure the
+   * implementation has removed its own partial output, so callers must not
+   * delete anything. The same holds for `writeContentStream`.
+   */
   def writeContent(
       location: StorageLocation,
       data: List[Map[String, CellValue]],
@@ -66,7 +73,8 @@ trait ParquetRepository:
    * Never overwrites: fails with a FileAlreadyExistsException when something
    * already exists there. Closing the stream commits the file; on an object
    * store that is when the upload completes, so a close failure is a write
-   * failure. Defaults to failing so test doubles needn't implement it.
+   * failure, or means that another writer created the file first. Defaults to
+   * failing so test doubles needn't implement it.
    */
   def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
     val _ = location

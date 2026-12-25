@@ -49,18 +49,26 @@ class StreamWriteSupportTest extends CliTestSupport:
   }
 
   "StreamWriteSupport.handleStreamWriteResult" should "pass a successful count through" in {
-    support.handleStreamWriteResult(LocalPath("/tmp/out.parquet"), Success(5L)) shouldBe Right(5L)
+    support.handleStreamWriteResult(Success(5L)) shouldBe Right(5L)
   }
 
-  it should "map an already-exists failure to OutputExists without deleting" in {
-    val out = LocalPath("/tmp/out.parquet")
-    val res = support.handleStreamWriteResult(
-      out,
-      Failure(new java.nio.file.FileAlreadyExistsException("/tmp/out.parquet"))
-    )
-    res shouldBe Left(ParqueteerError.OutputExists(out.path))
+  it should "map the repository's OutputExistsException to OutputExists" in {
+    support.handleStreamWriteResult(
+      Failure(new ParqueteerError.OutputExistsException("/tmp/out.parquet", null))
+    ) shouldBe Left(ParqueteerError.OutputExists("/tmp/out.parquet"))
   }
-// ── writeNewOutput ─────────────────────────────────────────────────────
+
+  it should "leave cleanup to the repository and not mistake other errors for a conflict" in {
+    val repo    = new RecordingRepository()
+    val message = "value 'already exists' cannot be written"
+    val res     = new StreamWriteSupport(repo).handleStreamWriteResult(
+      Failure(new IOException(message))
+    )
+    res.left.toOption.get shouldBe a[ParqueteerError.IOError]
+    repo.deleted shouldBe Nil
+  }
+
+  // ── writeNewOutput ─────────────────────────────────────────────────────
 
   /** Records what writeNewOutput asks of the repository: streams opened and paths deleted. */
   private class RecordingRepository(
@@ -136,14 +144,16 @@ class StreamWriteSupportTest extends CliTestSupport:
     repo.deleted shouldBe Nil
   }
 
-  it should "map an already-exists failure from the stream open to OutputExists without deleting" in {
-    val repo = new RecordingRepository(open =
-      () => Failure(new org.apache.hadoop.fs.FileAlreadyExistsException(cloudOut.path))
-    )
-    val res = new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Right(1L))
-    res shouldBe Left(ParqueteerError.OutputExists(cloudOut.path))
-    repo.deleted shouldBe Nil
-  }
+  it should "map an already-exists failure from the stream open to OutputExists without deleting" in
+    List(
+      new org.apache.hadoop.fs.FileAlreadyExistsException(cloudOut.path),
+      new java.nio.file.FileAlreadyExistsException(cloudOut.path)
+    ).foreach { exists =>
+      val repo = new RecordingRepository(open = () => Failure(exists))
+      val res  = new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Right(1L))
+      res shouldBe Left(ParqueteerError.OutputExists(cloudOut.path))
+      repo.deleted shouldBe Nil
+    }
 
   it should "delete the partial output when the write returns an error" in {
     val stream = new TrackingStream()
@@ -182,7 +192,8 @@ class StreamWriteSupportTest extends CliTestSupport:
       "upload",
       "PreconditionFailed"
     ),
-    new IOException("upload failed", new java.io.IOException("412 Precondition Failed"))
+    new IOException("upload failed", new java.io.IOException("412 Precondition Failed")),
+    new IOException("Status Code: 409, Request ID: 1:ConditionalRequestConflict")
   )
 
   it should "return OutputExists without deleting when another writer wins the race at commit" in

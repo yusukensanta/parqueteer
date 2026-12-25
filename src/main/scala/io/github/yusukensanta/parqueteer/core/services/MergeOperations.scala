@@ -129,7 +129,7 @@ private[services] class MergeOperations(
           abortOnReadError(pipelineResult.toTry)
         }
 
-      handleStreamWriteResult(outputLocation, writeResult)
+      handleStreamWriteResult(writeResult)
     end if
 
   end streamMerge
@@ -167,6 +167,6 @@ private[services] class MergeOperations(
           )(write)
         abortOnReadError(readResult)
       }
-      count <- handleStreamWriteResult(outputLocation, writeResult)
+      count <- handleStreamWriteResult(writeResult)
     yield count
 end MergeOperations
