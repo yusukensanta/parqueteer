@@ -82,7 +82,7 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
 
   it should "reject a duplicate header on the streaming path" in {
     an[IllegalArgumentException] should be thrownBy CsvParser.rowsToMaps(
-      CsvParser.parseRecordsIncremental("a,b,a\n1,2,3\n".linesIterator)
+      CsvParser.parseRecords(new java.io.StringReader("a,b,a\n1,2,3\n"))
     )
   }
 
@@ -147,7 +147,7 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
 
   it should "keep a quoted empty single-column row in the incremental parser" in {
     CsvParser
-      .parseRecordsIncremental(Iterator("name", "\"\"", "", "x"))
+      .parseRecords(new ShortReads("name\n\"\"\n\nx\n"))
       .map(_.toList)
       .toList shouldBe List(List("name"), List(""), List("x"))
   }
@@ -317,30 +317,36 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
     }
   }
 
-  // ── parseRecordsIncremental: streaming path (H4) ─────────────────────────
-  // `linesOf` mirrors what scala.io.Source.getLines() hands the real caller:
-  // line terminators stripped, no trailing empty element.
+  // ── parseRecords: streaming path ─────────────────────────────────────────
+  // Hands out a few characters per read, so records, quotes and \r\n pairs are
+  // split across reads.
 
-  private def linesOf(content: String): Iterator[String] = content.linesIterator
+  private class ShortReads(content: String, size: Int = 1) extends java.io.StringReader(content):
+    var served = 0
 
-  "CsvParser.parseRecordsIncremental" should "match parseRfc4180 for single-line rows" in {
+    override def read(buf: Array[Char], off: Int, len: Int): Int =
+      val n = super.read(buf, off, len.min(size))
+      served += n.max(0)
+      n
+
+  "CsvParser.parseRecords" should "match parseRfc4180 for single-line rows" in {
     val content        = "a,b\n1,2\n3,4\n"
     val viaIncremental =
-      CsvParser.parseRecordsIncremental(linesOf(content)).map(_.toList).toList
+      CsvParser.parseRecords(new ShortReads(content)).map(_.toList).toList
     val viaWhole = CsvParser.parseRfc4180(content).map(_.toList)
     viaIncremental shouldBe viaWhole
   }
 
-  it should "rejoin a quoted field containing a newline split across lines" in {
+  it should "keep a newline inside a quoted field" in {
     val content = "a,b\n1,\"line1\nline2\"\n3,4\n"
-    val records = CsvParser.parseRecordsIncremental(linesOf(content)).toList
+    val records = CsvParser.parseRecords(new ShortReads(content)).toList
     records should have size 3
     records(1)(1) shouldBe "line1\nline2"
   }
 
-  it should "rejoin a quoted field spanning more than two lines" in {
+  it should "parse a quoted field spanning more than two lines" in {
     val content = "a\n\"x\ny\nz\"\n"
-    val records = CsvParser.parseRecordsIncremental(linesOf(content)).toList
+    val records = CsvParser.parseRecords(new ShortReads(content)).toList
     records should have size 2
     records(1)(0) shouldBe "x\ny\nz"
   }
@@ -349,17 +355,113 @@ class CsvParserTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
     // "x"y after the closing quote is malformed (RFC 4180 §2.5), not "more input needed"
     val content = "a,b\n\"x\"y,z\n"
     an[IllegalArgumentException] should be thrownBy
-      CsvParser.parseRecordsIncremental(linesOf(content)).toList
+      CsvParser.parseRecords(new ShortReads(content)).toList
   }
 
   it should "throw for a quote left unterminated at end of input" in {
     val content = "a,b\n1,\"unterminated\n"
     an[IllegalArgumentException] should be thrownBy
-      CsvParser.parseRecordsIncremental(linesOf(content)).toList
+      CsvParser.parseRecords(new ShortReads(content)).toList
   }
 
   it should "return no records for empty input" in {
-    CsvParser.parseRecordsIncremental(Iterator.empty).toList shouldBe empty
+    CsvParser.parseRecords(new ShortReads("")).toList shouldBe empty
+  }
+
+  it should "read no further than the record it returns" in {
+    val reader  = new ShortReads("a\r\n1\r\n2\r\n\"unterminated")
+    val records = CsvParser.parseRecords(reader)
+    records.next().toList shouldBe List("a")
+    reader.served shouldBe "a\r".length
+    records.next().toList shouldBe List("1")
+    reader.served shouldBe "a\r\n1\r".length
+  }
+
+  it should "keep a BOM as part of the first field" in {
+    CsvParser.parseRecords(new ShortReads("\ufeffa,b\n")).next().toList shouldBe
+      List("\ufeffa", "b")
+  }
+
+  it should "report the position of data after a closing quote from the start of the input" in {
+    val e = the[IllegalArgumentException] thrownBy
+      CsvParser.parseRecords(new ShortReads("a,b\n\"x\"y,z\n")).toList
+    e.getMessage should include("at position 7")
+  }
+
+  // The whole-string parser that parseRecords replaced, kept as the reference.
+  private def referenceParse(content: String): List[List[String]] =
+    val records           = scala.collection.mutable.ListBuffer.empty[List[String]]
+    val fields            = scala.collection.mutable.ListBuffer.empty[String]
+    val current           = new StringBuilder
+    var inQuote           = false
+    var postQuote         = false
+    var rowHadQuote       = false
+    var i                 = 0
+    def finishRow(): Unit =
+      val row = (fields :+ current.toString).toList
+      current.clear()
+      fields.clear()
+      if row.length > 1 || row.head.nonEmpty || rowHadQuote then records += row
+      rowHadQuote = false
+    while i < content.length do
+      val next = content.lift(i + 1)
+      content(i) match
+        case '"' if !inQuote && current.isEmpty =>
+          inQuote = true
+          rowHadQuote = true
+        case '"' if !inQuote =>
+          postQuote = false
+          current.append('"')
+        case '"' if next.contains('"') =>
+          current.append('"')
+          i += 1
+        case '"' =>
+          inQuote = false
+          postQuote = true
+        case ',' if !inQuote =>
+          postQuote = false
+          fields += current.toString
+          current.clear()
+        case '\r' if !inQuote =>
+          postQuote = false
+          finishRow()
+          if next.contains('\n') then i += 1
+        case '\n' if !inQuote =>
+          postQuote = false
+          finishRow()
+        case c =>
+          if postQuote then
+            throw new IllegalArgumentException(
+              s"Malformed CSV: data after closing quote at position $i — " +
+                "use double-quotes to include quotes inside a field"
+            )
+          current.append(c)
+      end match
+      i += 1
+    end while
+    if inQuote then throw new IllegalArgumentException("Unterminated quoted field in CSV input")
+    if current.nonEmpty || fields.nonEmpty || rowHadQuote then finishRow()
+    records.toList
+  end referenceParse
+
+  private def outcome(parse: => List[List[String]]): Either[String, List[List[String]]] =
+    try Right(parse)
+    catch case e: IllegalArgumentException => Left(e.getMessage)
+
+  it should "agree with the whole-string reference on any mix of quotes and line breaks" in {
+    val token = Gen.oneOf("a", "b c", " ", ",", "\"", "\"\"", "\r", "\n", "\r\n", "\ufeff", "é")
+    // Quoted fields as a unit, so that long valid inputs are common too.
+    val quoted  = Gen.listOf(token).map(_.mkString.replace("\"", "\"\"")).map(s => s"\"$s\"")
+    val field   = Gen.oneOf(quoted, Gen.oneOf("", "a", " x "))
+    val ending  = Gen.oneOf("\n", "\r\n", "\r", "\n\n")
+    val valid   = Gen.listOf(Gen.zip(field, Gen.oneOf(Gen.const(","), ending)).map(_ + _))
+    val content = Gen.oneOf(Gen.listOf(token), valid).map(_.mkString)
+    forAll(content, Gen.choose(1, 5), minSuccessful(5000)) { (text, size) =>
+      val expected = outcome(referenceParse(text))
+      outcome(CsvParser.parseRecords(new ShortReads(text, size)).map(_.toList).toList) shouldBe
+        expected
+      outcome(CsvParser.parseRfc4180(text).map(_.toList)) shouldBe expected
+    }
   }
 
   "CsvParser.parse" should "keep whitespace inside quoted and unquoted string fields" in {
