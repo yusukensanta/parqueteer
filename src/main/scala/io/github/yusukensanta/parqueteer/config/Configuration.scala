@@ -1,8 +1,10 @@
 package io.github.yusukensanta.parqueteer.config
 
-import io.circe.{ACursor, Decoder, Encoder, JsonObject}
+import io.circe.{ACursor, Decoder, Encoder, Json, JsonObject}
 import io.circe.derivation.{Configuration, ConfiguredDecoder}
 import io.circe.generic.semiauto.deriveEncoder
+import io.circe.syntax.*
+import io.github.yusukensanta.parqueteer.core.models.CellValue
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import java.nio.file.{Files, Path, Paths}
 import scala.util.{Success, Try}
@@ -68,10 +70,13 @@ case class LoggingConfig(
 object AppConfig:
   private val snakeToCamelRe = "_([a-z\\d])".r
 
+  private[config] def normalizeKey(key: String): String =
+    snakeToCamelRe.replaceAllIn(key, m => m.group(1).toUpperCase(Locale.ROOT))
+
   private def normalizeKeys(cursor: ACursor): ACursor =
     cursor.withFocus(_.mapObject { obj =>
       JsonObject.fromIterable(obj.toIterable.map { case (k, v) =>
-        snakeToCamelRe.replaceAllIn(k, m => m.group(1).toUpperCase(Locale.ROOT)) -> v
+        normalizeKey(k) -> v
       })
     })
 
@@ -105,6 +110,19 @@ object AppConfig:
   given Decoder[AppConfig]     = ConfiguredDecoder.derived[AppConfig].prepare(normalizeKeys)
   given Encoder[AppConfig]     = deriveEncoder[AppConfig]
 
+  // Every setting with its value, keyed by its path as written in the config
+  // file, e.g. "cloud.s3.use_ssl".
+  private[parqueteer] def settings(config: AppConfig): List[(String, Json)] =
+    def walk(json: Json, path: String): List[(String, Json)] =
+      json.asObject match
+        case None          => List(path -> json)
+        case Some(section) =>
+          section.toList.flatMap { case (key, value) =>
+            val name = "[A-Z]".r.replaceAllIn(key, m => "_" + m.matched.toLowerCase(Locale.ROOT))
+            walk(value, if path.isEmpty then name else s"$path.$name")
+          }
+    walk(config.asJson, "")
+
 end AppConfig
 
 class ConfigurationManager:
@@ -115,9 +133,9 @@ class ConfigurationManager:
   def loadConfig(configPath: Option[String] = None): Try[AppConfig] =
     val configFile = Paths.get(resolvedConfigPath(configPath))
     if !Files.exists(configFile) then Success(AppConfig())
-    else parseConfigFile(configFile)
+    else parseConfigFile(configFile).map { case (_, config) => config }
 
-  private def parseConfigFile(configFile: Path): Try[AppConfig] =
+  private def parseConfigFile(configFile: Path): Try[(Json, AppConfig)] =
     import io.circe.yaml.v12.parser
 
     Try(
@@ -129,13 +147,13 @@ class ConfigurationManager:
         val t = line.trim
         t.isEmpty || t.startsWith("#")
       }
-      if noDocument then Success(AppConfig())
+      if noDocument then Success((Json.obj(), AppConfig()))
       else
         Try {
           parser.parse(yamlContent) match
             case Right(json) =>
               json.as[AppConfig] match
-                case Right(config) => config
+                case Right(config) => (json, config)
                 case Left(error)   =>
                   throw new RuntimeException(
                     s"Failed to parse configuration: ${CredentialRedactor.redact(error.getMessage)}",
@@ -162,28 +180,62 @@ class ConfigurationManager:
     else
       // A file that can't be parsed is an error, not a warning: `config --validate`
       // must exit non-zero for it, so leave it as a Failure for the caller.
-      parseConfigFile(configFile).map(deadFieldWarnings)
+      parseConfigFile(configFile).map { case (json, config) =>
+        unknownKeyWarnings(json) ++ unappliedSettingWarnings(config)
+      }
 
-  private def deadFieldWarnings(cfg: AppConfig): List[String] =
-    val warnings = List.newBuilder[String]
-    val s3       = cfg.cloud.s3
-    if !s3.useSsl then
-      warnings += "cloud.s3.use_ssl: false has no effect — SSL is controlled by the endpoint URL scheme (use http:// prefix in endpoint_url to disable SSL)"
-    if s3.bufferSize != "64MB" then
-      warnings += s"cloud.s3.buffer_size: '${s3.bufferSize}' is not yet implemented; set fs.s3a.buffer.dir via HADOOP_CONF_DIR instead"
-    if s3.multipartThreshold != "100MB" then
-      warnings += s"cloud.s3.multipart_threshold: '${s3.multipartThreshold}' is not yet implemented"
-    val perf = cfg.performance
-    if perf.maxConcurrency != 4 then
-      warnings += s"performance.max_concurrency: ${perf.maxConcurrency} is not yet implemented; use --parallelism flag per command instead"
-    if perf.readBufferSize != "64MB" then
-      warnings += s"performance.read_buffer_size: '${perf.readBufferSize}' is not yet implemented"
-    if perf.writeBufferSize != "64MB" then
-      warnings += s"performance.write_buffer_size: '${perf.writeBufferSize}' is not yet implemented"
-    warnings.result()
+  // Decoding ignores keys it doesn't know, so a typo such as `max_row` would
+  // otherwise pass unnoticed. A warning rather than strict decoding: a file
+  // with extra keys has always loaded and must keep loading.
+  private def unknownKeyWarnings(file: Json): List[String] =
+    def walk(json: Json, known: Json, path: List[String]): List[String] =
+      (json.asObject, known.asObject) match
+        case (Some(section), Some(knownSection)) =>
+          section.toList.flatMap { case (key, value) =>
+            val keyPath = path :+ key
+            knownSection(AppConfig.normalizeKey(key)) match
+              case Some(knownValue) => walk(value, knownValue, keyPath)
+              case None             =>
+                // No "key: ..." form: the redactor would blank the text after "secret_key:".
+                List(s"unknown key '${CellValue.sanitizeInline(keyPath.mkString("."))}' is ignored")
+          }
+        case _ => Nil
+    walk(file, AppConfig().asJson, Nil)
+
+  private def unappliedSettingWarnings(config: AppConfig): List[String] =
+    val defaults = AppConfig.settings(AppConfig()).toMap
+    AppConfig.settings(config).collect {
+      case (key, value)
+          if !ConfigurationManager.AppliedSettings(key) && !defaults.get(key).contains(value) =>
+        val shown = CellValue.sanitizeInline(value.asString.fold(value.noSpaces)(s => s"'$s'"))
+        val hint  = ConfigurationManager.UnappliedHints.get(key).fold("")(h => s"; $h")
+        s"$key: $shown is not applied$hint"
+    }
 
   def resolvedConfigPath(configPath: Option[String]): String =
     configPath
       .orElse(EnvConfig.configPath)
       .getOrElse(defaultConfigPath.toString)
+end ConfigurationManager
+
+object ConfigurationManager:
+
+  // The settings CliApp applies to a command; `config --validate` warns about
+  // any other setting that is changed from its default. CliAppTest checks this
+  // list against what CliApp really applies.
+  private[parqueteer] val AppliedSettings: Set[String] = Set(
+    "cloud.s3.default_region",
+    "cloud.s3.profile",
+    "cloud.s3.endpoint_url",
+    "output.max_rows"
+  )
+
+  private val UnappliedHints: Map[String, String] = Map(
+    "cloud.s3.use_ssl" ->
+      "SSL is controlled by the endpoint URL scheme (use http:// prefix in endpoint_url to disable SSL)",
+    "cloud.s3.buffer_size"        -> "set fs.s3a.buffer.dir via HADOOP_CONF_DIR instead",
+    "output.default_format"       -> "use --format or PARQUETEER_DEFAULT_FORMAT instead",
+    "output.color_output"         -> "use --color or PARQUETEER_COLOR instead",
+    "performance.max_concurrency" -> "use --parallelism flag per command instead"
+  )
 end ConfigurationManager

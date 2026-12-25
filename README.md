@@ -366,7 +366,8 @@ parqueteer validate events.parquet \
 # Show effective configuration (CLI flags and environment variables)
 parqueteer config
 
-# Validate config file syntax (exits 1 if the file can't be parsed)
+# Check the config file: warns about unknown keys and settings that are not
+# applied yet, and exits 1 if the file can't be parsed
 parqueteer config --validate
 ```
 
@@ -716,7 +717,7 @@ parqueteer read abfss://container@account.dfs.core.windows.net/data.parquet
 | `validate` | Verify Parquet file integrity |
 | `merge` | Combine multiple Parquet files into one |
 | `config` | Show effective configuration |
-| `config --validate` | Validate config file syntax |
+| `config --validate` | Check the config file for errors, unknown keys and unapplied settings |
 | `completions` | Generate shell completion scripts for bash, zsh, or fish |
 
 Run `parqueteer <command> --help` for per-command options.

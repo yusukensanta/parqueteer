@@ -165,4 +165,60 @@ class RowPipelineTest extends AnyFlatSpec with Matchers with TimeLimits:
       uncaught.get shouldBe null
     finally Thread.setDefaultUncaughtExceptionHandler(prev)
   }
+
+  it should "not start an item until the consumer is within `parallelism` items of it" in {
+    val parallelism  = 2
+    val farItemBegan = new java.util.concurrent.CountDownLatch(1)
+    var startedEarly = false
+    var checked      = false
+    val result       = failAfter(30.seconds) {
+      RowPipeline.run((0 until 50000).toList, parallelism = parallelism) { (item, sink) =>
+        if item >= parallelism then farItemBegan.countDown()
+        sink(row(item))
+        Right(1L)
+      } { _ =>
+        // The consumer stalls on item 0, so items 0 and 1 are the only ones
+        // that may be buffered. The wait can only expire when that holds.
+        if !checked then
+          checked = true
+          startedEarly = farItemBegan.await(2, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    }
+    result shouldBe Right(50000L)
+    startedEarly shouldBe false
+  }
+
+  it should "stream 50,000 items in order while running at most `parallelism` ahead" in {
+    val items       = (0 until 50000).toList
+    val parallelism = 4
+    val consumed    = new AtomicInteger(0)
+    val maxAhead    = new AtomicInteger(0)
+    var outOfOrder  = 0
+    val result      = failAfter(60.seconds) {
+      // One row and the terminal event both fit, so no producer ever blocks:
+      // only the pipeline itself can keep them near the consumer.
+      RowPipeline.run(items, parallelism = parallelism, queueCapacity = 2) { (item, sink) =>
+        maxAhead.getAndUpdate(_.max(item - consumed.get)): Unit
+        sink(row(item))
+        Right(1L)
+      } { r =>
+        if r("id").asInstanceOf[CellValue.I64].l != consumed.getAndIncrement() then outOfOrder += 1
+      }
+    }
+    result shouldBe Right(50000L)
+    outOfOrder shouldBe 0
+    maxAhead.get should be <= parallelism
+  }
+
+  it should "not start further items after one fails" in {
+    val started = new AtomicInteger(0)
+    val result  = failAfter(10.seconds) {
+      RowPipeline.run((0 until 1000).toList, parallelism = 3) { (item, _) =>
+        started.incrementAndGet()
+        if item == 0 then Left("boom") else Right(0L)
+      }(_ => ())
+    }
+    result shouldBe Left("boom")
+    started.get should be <= 3
+  }
 end RowPipelineTest

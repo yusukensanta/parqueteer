@@ -70,4 +70,20 @@ class ConfigCommandRendererTest extends AnyFlatSpec with Matchers:
          |""".stripMargin
     validateWithStderr(configFile(complete)) shouldBe (0, "")
   }
+
+  it should "print warnings and return 0 for unknown keys and unapplied settings" in {
+    val path = configFile("cloud: {s3: {secret_key: abc}}\noutput: {precision: 3}\n")
+    val out  = new ByteArrayOutputStream()
+    val code = Console.withOut(out) {
+      ConfigCommandRenderer.render(
+        ConfigCommand(validate = true),
+        GlobalOptions(configPath = Some(path))
+      )
+    }
+    code shouldBe 0
+    out.toString.linesIterator.toList shouldBe List(
+      "  unknown key 'cloud.s3.secret_key' is ignored",
+      "  output.precision: 3 is not applied"
+    )
+  }
 end ConfigCommandRendererTest

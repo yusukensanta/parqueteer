@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.config.{ConfigurationManager, EnvConfig}
-import io.github.yusukensanta.parqueteer.core.models.GlobalOptions
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, GlobalOptions}
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
 import java.util.Locale
 
@@ -30,7 +30,7 @@ private[cli] object ConfigCommandRenderer:
         0
       case scala.util.Failure(ex) =>
         System.err.println(
-          s"Config error: ${CredentialRedactor.redact(ex.getMessage)}"
+          s"Config error: ${CellValue.sanitizeTerminal(CredentialRedactor.redact(ex.getMessage))}"
         )
         1
 
