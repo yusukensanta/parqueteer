@@ -429,7 +429,18 @@ export PARQUETEER_MAX_ROWS=1000
 
 # Path to config file (default: ~/.parqueteer/config.yaml)
 export PARQUETEER_CONFIG=/path/to/config.yaml
+
+# Write to an S3-compatible store that rejects conditional writes (default: true)
+export PARQUETEER_S3_CONDITIONAL_CREATE=false
 ```
+
+parqueteer uploads to S3 with `If-None-Match`, so the store itself refuses to
+replace an object that another writer created while the upload was running. Some
+S3-compatible stores reject that header (HTTP 501) and the write fails. Set
+`PARQUETEER_S3_CONDITIONAL_CREATE=false` only for those: parqueteer then checks
+for an existing object just before it starts to write, and **an object that
+another writer creates at the same path after that check is replaced without an
+error**.
 
 **Precedence**: CLI flags > environment variables > defaults
 

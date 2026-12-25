@@ -1065,7 +1065,7 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
   "ParquetService.mergeFiles" should "return OutputExists and NOT delete when output already exists" in {
     var deleteWasCalled = false
     val alreadyExists   =
-      new org.apache.hadoop.fs.FileAlreadyExistsException("/out.parquet")
+      new ParqueteerError.OutputExistsException("/out.parquet", null)
     val repo = new FakeParquetRepository(
       writeResult = Failure(alreadyExists),
       deleteResult = Failure(new RuntimeException("should not be called"))
@@ -1086,32 +1086,10 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
     deleteWasCalled shouldBe false
   }
 
-  it should "return InvalidFormat and NOT delete on FileAlreadyExistsException (java.nio)" in {
-    var deleteWasCalled = false
-    val alreadyExists   =
-      new java.nio.file.FileAlreadyExistsException("/out.parquet")
-    val repo = new FakeParquetRepository(
-      writeResult = Failure(alreadyExists)
-    ):
-      override def deleteFile(location: StorageLocation): Try[Unit] =
-        deleteWasCalled = true
-        Success(())
-    val service = new ParquetService(repo)
-    val result  = service.mergeFiles(
-      List("/tmp/a.parquet", "/tmp/b.parquet"),
-      "/out.parquet",
-      WriteConfig(),
-      SchemaMode.Strict
-    )
-    result.isLeft shouldBe true
-    result.left.toOption.get.userMessage should include("already exists")
-    deleteWasCalled shouldBe false
-  }
-
   "ParquetService.convertParquetFile" should "return OutputExists and NOT delete when output already exists" in {
     var deleteWasCalled = false
     val alreadyExists   =
-      new org.apache.hadoop.fs.FileAlreadyExistsException("/out.parquet")
+      new ParqueteerError.OutputExistsException("/out.parquet", null)
     val repo = new FakeParquetRepository(
       writeResult = Failure(alreadyExists)
     ):

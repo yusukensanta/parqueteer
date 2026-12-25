@@ -133,13 +133,18 @@ object ParqueteerError:
    */
   class RowSchemaMismatchException(message: String) extends IllegalArgumentException(message)
 
+  /** Something already exists at the output path, and it is not this run's file. */
+  class OutputExistsException(val path: String, cause: Throwable)
+      extends RuntimeException(s"Output file already exists: $path", cause)
+
   extension [A](t: Try[A])
 
     def toParqueteerError: Either[ParqueteerError, A] =
       t.toEither.left.map {
         case e: FilterParseException =>
           FilterParseError(e.expression, e.getMessage)
-        case e: CloudAuthException => CloudAuthError(e.provider, e.getMessage, e.detail)
+        case e: OutputExistsException => OutputExists(e.path)
+        case e: CloudAuthException    => CloudAuthError(e.provider, e.getMessage, e.detail)
         // RowSchemaMismatchException extends IllegalArgumentException — must precede it.
         case e: RowSchemaMismatchException =>
           ParseError(
