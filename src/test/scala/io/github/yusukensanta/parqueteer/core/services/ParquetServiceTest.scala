@@ -1208,6 +1208,42 @@ class ParquetServiceTest extends AnyFlatSpec with Matchers:
       Left(ParqueteerError.NoGlobMatch("/data/*.parquet"))
   }
 
+  private def globbing(matches: StorageLocation*): ParquetService =
+    new ParquetService(
+      new FakeParquetRepository():
+        override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
+          Success(matches.toList)
+    )
+
+  it should "skip Parquet summary files, on local and cloud paths" in {
+    globbing(
+      LocalPath("/data/_common_metadata"),
+      LocalPath("/data/_metadata"),
+      LocalPath("/data/_metadata.parquet"),
+      LocalPath("/data/_x.parquet"),
+      LocalPath("/data/my_metadata"),
+      LocalPath("/data/p0.parquet")
+    ).resolveGlob("/data/*") shouldBe Right(
+      List("/data/_metadata.parquet", "/data/_x.parquet", "/data/my_metadata", "/data/p0.parquet")
+    )
+    val cloud = List("s3a://b/d", "gs://b/d", "abfss://c@a.dfs.core.windows.net/d")
+    cloud.foreach { dir =>
+      val files = List("_metadata", "_common_metadata", "p0.parquet").map(name =>
+        StorageLocationParser.parse(s"$dir/$name").toOption.get
+      )
+      globbing(files*).resolveGlob(s"$dir/*") shouldBe Right(List(files.last.path))
+    }
+  }
+
+  it should "return NoGlobMatch when the glob matches only summary files" in {
+    globbing(LocalPath("/data/_common_metadata"), LocalPath("/data/_metadata"))
+      .resolveGlob("/data/_*") shouldBe Left(ParqueteerError.NoGlobMatch("/data/_*"))
+  }
+
+  it should "keep a summary file that is named without a glob" in {
+    globbing().resolveGlob("/data/_metadata") shouldBe Right(List("/data/_metadata"))
+  }
+
   it should "propagate a malformed path as InvalidFormat before touching the repository" in {
     val service = new ParquetService(new FakeParquetRepository())
     service.resolveGlob("ftp://*.parquet").isLeft shouldBe true

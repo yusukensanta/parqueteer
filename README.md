@@ -105,7 +105,8 @@ parqueteer read gs://bucket/data.parquet
 parqueteer read abfss://container@account.dfs.core.windows.net/data.parquet
 
 # Glob patterns match multiple files (also supported by write, convert, merge,
-# info, schema, stats, metadata, count, and validate)
+# info, schema, stats, metadata, count, and validate). The Parquet summary files
+# _metadata and _common_metadata are skipped unless named without a glob.
 parqueteer read "s3://bucket/2026-*.parquet"
 
 # Fetch up to N matched files concurrently from cloud storage (default: 4).

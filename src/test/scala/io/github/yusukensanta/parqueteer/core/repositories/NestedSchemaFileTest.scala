@@ -65,7 +65,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     NestedType.isWritable(fields.toMap.apply("attrs")) shouldBe false
   }
 
-  "content read from a real footer" should "decode MAP columns as Null next to LIST columns, on both decoders" in {
+  "content read from a real footer" should "decode MAP columns as Null, next to a LIST column or without one" in {
     val f = Files.createTempFile("parqueteer_nested_map_", ".parquet").toFile
     f.delete()
     f.deleteOnExit()
@@ -78,7 +78,6 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
       writer.write(g)
     finally writer.close()
     val file = ParquetFile(LocalPath(f.getAbsolutePath))
-    // With the LIST column the read takes the Group-API decoder; without it, parquet4s.
     val rows = repo.readContent(file, ReadConfig()).get.rows
     rows.head("tags") shouldBe CellValue.Arr(Vector(CellValue.Str("t")))
     rows.head("attrs") shouldBe CellValue.Null
@@ -93,8 +92,7 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     }
   }
 
-  // Flat columns of every kind, next to a LIST column that sends a sequential
-  // read through the Group-API decoder: both decoders must print them alike.
+  // Flat columns of every kind, next to nested ones.
   private val mixed = MessageTypeParser.parseMessageType(
     """message m {
       |  required int64 id;
@@ -141,17 +139,15 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     finally writer.close()
     ParquetFile(LocalPath(f.getAbsolutePath))
 
-  "flat columns" should "decode the same through the parquet4s and Group-API decoders" in {
-    val file = writeMixed()
-    val flat = List("id", "raw", "s", "u", "h", "d", "t", "day", "ts", "attrs", "st")
-    // No LIST column: the sequential read takes parquet4s, the parallel one the Group API.
-    val viaParquet4s = repo.readContent(file, ReadConfig(columns = Some(flat))).get.rows
-    val viaGroup     =
+  "flat columns" should "decode the same sequentially and in parallel, with nested columns or without" in {
+    val file       = writeMixed()
+    val flat       = List("id", "raw", "s", "u", "h", "d", "t", "day", "ts", "attrs", "st")
+    val sequential = repo.readContent(file, ReadConfig(columns = Some(flat))).get.rows
+    val parallel   =
       repo.readContent(file, ReadConfig(columns = Some(flat), parallelism = 4)).get.rows
-    viaParquet4s shouldBe viaGroup
-    // With the LIST column, the sequential read takes the Group API too.
-    repo.readContent(file, ReadConfig()).get.rows.map(_ - "tags") shouldBe viaParquet4s
-    val first = viaParquet4s.head
+    sequential shouldBe parallel
+    repo.readContent(file, ReadConfig()).get.rows.map(_ - "tags") shouldBe sequential
+    val first = sequential.head
     first("u") shouldBe CellValue.Bytes(
       scala.collection.immutable.ArraySeq.from((0 until 16).map(i => (i * 17).toByte))
     )
@@ -163,7 +159,6 @@ class NestedSchemaFileTest extends AnyFlatSpec with Matchers:
     first("d") shouldBe CellValue.Dec(BigDecimal("123.45"))
   }
 
-  // A file whose LIST column sends a sequential read through the Group API.
   private def writeFilterable(): ParquetFile =
     val schema = MessageTypeParser.parseMessageType(
       """message m {
