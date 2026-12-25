@@ -62,11 +62,9 @@ private[cli] object CommandSupport:
   ): Either[ParqueteerError, Unit] =
     // An output that already exists is refused with OutputExists (exit 8) by every write path's
     // own check, so its directory's permissions must not turn that into an I/O error first.
+    // Follows links as those checks do: a dangling symlink is still checked here.
     if StorageLocationParser.hasCloudScheme(outputPath) ||
-      java.nio.file.Files.exists(
-        java.nio.file.Paths.get(outputPath),
-        java.nio.file.LinkOption.NOFOLLOW_LINKS
-      )
+      java.nio.file.Files.exists(java.nio.file.Paths.get(outputPath))
     then Right(())
     else
       val parent = java.nio.file.Paths.get(outputPath).toAbsolutePath.getParent
