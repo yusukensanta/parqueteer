@@ -71,15 +71,22 @@ private[services] class StreamWriteSupport(repository: ParquetRepository):
       stream: java.io.OutputStream,
       write: java.io.OutputStream => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
-    Try(write(stream)).toParqueteerError.flatten match
-      case Right(count) =>
-        OutputCommit
-          .commit(outputLocation, stream)(repository.deleteFile(outputLocation))
-          .toParqueteerError
-          .map(_ => count)
-      case Left(err) =>
-        OutputCommit.discard(outputLocation, stream)(repository.deleteFile(outputLocation))
-        Left(err)
+    // finally, not a catch: an OutOfMemoryError must not leave a partial file either.
+    var complete = false
+    val written  =
+      try
+        val result = Try(write(stream)).toParqueteerError.flatten
+        complete = result.isRight
+        result
+      finally
+        if !complete then
+          OutputCommit.discard(outputLocation, stream)(repository.deleteFile(outputLocation))
+    written.flatMap { count =>
+      OutputCommit
+        .commit(outputLocation, stream)(repository.deleteFile(outputLocation))
+        .toParqueteerError
+        .map(_ => count)
+    }
 
   /**
    * Maps the result of a repository parquet write. The repository has already

@@ -177,6 +177,15 @@ class StreamWriteSupportTest extends CliTestSupport:
     repo.deleted shouldBe List(cloudOut.path)
   }
 
+  it should "delete the partial output when the write dies with a fatal error" in {
+    val stream = new TrackingStream()
+    val repo   = new RecordingRepository(open = () => Success(stream))
+    an[OutOfMemoryError] should be thrownBy
+      new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => throw new OutOfMemoryError("test"))
+    stream.closed shouldBe true
+    repo.deleted shouldBe List(cloudOut.path)
+  }
+
   it should "keep whatever is at the path when an object store upload fails" in
     List(cloudOut, GCSLocation("bucket", "out.csv")).foreach { out =>
       val repo =

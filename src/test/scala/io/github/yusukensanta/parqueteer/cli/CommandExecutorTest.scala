@@ -1,7 +1,10 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.repositories.ParquetRepository
+import io.github.yusukensanta.parqueteer.core.repositories.{
+  HadoopParquetRepository,
+  ParquetRepository
+}
 import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import org.scalatest.flatspec.AnyFlatSpec
 import java.io.{ByteArrayOutputStream, PrintStream}
@@ -345,6 +348,8 @@ class CommandExecutorTest extends CliTestSupport:
     val repo = new FakeParquetRepository():
       override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
         Success(List(LocalPath("/data/a.parquet"), LocalPath("/data/b.parquet")))
+      override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+        new HadoopParquetRepository().createOutputStream(location)
     val service = new ParquetService(repo)
     val code    = CommandExecutor.execute(
       ConvertCommand("/data/*.parquet", tmpOut.toString),
