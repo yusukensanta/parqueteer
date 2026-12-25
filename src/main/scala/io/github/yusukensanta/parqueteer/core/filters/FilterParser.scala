@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.core.filters
 import com.github.mjakubowski84.parquet4s.{Col, ColumnPath, Filter, ValueCodecConfiguration}
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, ParqueteerError}
 import org.apache.parquet.filter2.predicate.{FilterApi, FilterPredicate}
+import org.apache.parquet.filter2.predicate.Operators.{Column, SupportsEqNotEq}
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
@@ -778,9 +779,12 @@ private class FilterParserImpl(schema: Option[MessageType]):
     if strings.length == values.length && strings.nonEmpty && typedStringColumn(col) then
       buildTemporalIn(col, strings)
     else if typed != Right(None) then typed.map(_.get.in(numbers))
-    else if strings.length == values.length then Right(c.in(strings))
-    else if longs.length == values.length then Right(c.in(longs))
-    else if numbers.length == values.length then Right(c.in(numbers.map(_.doubleValue)))
+    else if strings.length == values.length then
+      Right(nonNullAnd(FilterApi.binaryColumn(col), c.in(strings)))
+    else if longs.length == values.length then
+      Right(nonNullAnd(FilterApi.longColumn(col), c.in(longs)))
+    else if numbers.length == values.length then
+      Right(nonNullAnd(FilterApi.doubleColumn(col), c.in(numbers.map(_.doubleValue))))
     else if booleans.length == values.length then
       Right(booleans.distinct.map(b => c === b).reduce(_ || _))
     else
@@ -789,6 +793,18 @@ private class FilterParserImpl(schema: Option[MessageType]):
       )
 
   end buildIn
+
+  // Adds the null test that NumericColumn's IN has: without it NOT ( IN ) loses nulls, because parquet-mr
+  // drops a row group whose dictionary is all in the list, nulls or not. column is typed as the literals
+  // are, not as the schema says, so a literal of the wrong type still gets parquet-mr's type error.
+  private def nonNullAnd[T <: Comparable[T]](
+      column: Column[T] & SupportsEqNotEq,
+      in: Filter
+  ): Filter =
+    val notNull = new Filter:
+      def toPredicate(vcc: ValueCodecConfiguration): FilterPredicate =
+        FilterApi.notEq(column, null.asInstanceOf[T])
+    notNull && in
 
   // IN on a DATE or TIMESTAMP column: each literal converts as in an ordered comparison.
   // A timestamp literal finer than the column's unit can match no value and is dropped.
@@ -801,8 +817,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
       .map { lits =>
         val days  = lits.collect { case OrderedLiteral.Day(d) => d }
         val times = lits.collect { case OrderedLiteral.Time(v, true) => v }
-        if days.nonEmpty then c.in(days)
-        else if times.nonEmpty then c.in(times)
+        if days.nonEmpty then nonNullAnd(FilterApi.intColumn(col), c.in(days))
+        else if times.nonEmpty then nonNullAnd(FilterApi.longColumn(col), c.in(times))
         else neverMatches(col)
       }
 
