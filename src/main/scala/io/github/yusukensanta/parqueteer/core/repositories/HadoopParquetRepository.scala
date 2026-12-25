@@ -422,6 +422,16 @@ class HadoopParquetRepository(
   override def validateWriteSchema(schema: ParquetSchema): Try[Unit] =
     Try(ParquetSchemaBuilder.buildMessageType(schema)).map(_ => ())
 
+  override def validateRows(
+      schema: ParquetSchema,
+      rows: Iterator[Map[String, CellValue]]
+  ): Try[Unit] =
+    Try {
+      val parquetSchema = ParquetSchemaBuilder.buildMessageType(schema)
+      val factory       = new SimpleGroupFactory(parquetSchema)
+      rows.foreach(ParquetWriteOps.writeRowToGroup(factory.newGroup(), _, parquetSchema))
+    }
+
   def inferSchemaFromRows(
       rows: Iterator[Map[String, CellValue]]
   ): Try[ParquetSchema] =

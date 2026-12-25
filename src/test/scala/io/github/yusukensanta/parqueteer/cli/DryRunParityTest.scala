@@ -206,6 +206,37 @@ class DryRunParityTest extends CliTestSupport with TableDrivenPropertyChecks:
         }
     }
 
+  private val misfits = Table(
+    ("row problem", "column in the contract", "type", "optional"),
+    ("unknown column", "other", "INT64", true),
+    ("missing required column", "other", "INT64", false),
+    ("wrong type", "id", "DATE", true)
+  )
+
+  it should "refuse a first row that does not fit the contract" in
+    forAll(misfits) { (_, column, dataType, optional) =>
+      for
+        format <- InputFormat.values
+        exists <- List(false, true)
+        input  <- List("in1", "in*")
+      do
+        withClue(s"$input.${format.name}, output exists: $exists: ") {
+          withDir { dir =>
+            for name <- List("in1", "in2") do
+              createInput(dir.resolve(s"$name.${format.name}"), Input.Good)
+            Files.writeString(
+              dir.resolve("contract.schema"),
+              s"""{"columns": [{"name": "$column", "dataType": "$dataType", "optional": $optional}]}"""
+            )
+            if exists then Files.writeString(dir.resolve("out.parquet"), "theirs")
+            val expected = if exists then 8 else 2
+            val path     = s"$input.${format.name}"
+            convert(dir, path, "out.parquet", Some("contract.schema")) shouldBe expected
+            write(dir, path, "out.parquet", format, Some("contract.schema")) shouldBe expected
+          }
+        }
+    }
+
   it should "refuse --schema for parquet input before checking the output" in withDir { dir =>
     createInput(dir.resolve("in1.parquet"), Input.Good)
     createInput(dir.resolve("in2.parquet"), Input.Good)
@@ -279,6 +310,29 @@ class DryRunParityTest extends CliTestSupport with TableDrivenPropertyChecks:
     dryConvert shouldBe outcome(convert)
     dryConvert._1 should not be 0
   }
+
+  "Every dry run" should "refuse a parent that is not a directory or not writable" in
+    forAll(Table("parent", "file", "read-only")) { parent =>
+      withDir { dir =>
+        for name <- List("in1", "in2") do
+          createInput(dir.resolve(s"$name.csv"), Input.Good)
+          createInput(dir.resolve(s"$name.parquet"), Input.Good)
+        Files.writeString(dir.resolve("file"), "theirs")
+        val readOnly = Files.createDirectory(dir.resolve("read-only"))
+        readOnly.toFile.setWritable(false)
+        assume(!Files.isWritable(readOnly), "needs a user that file permissions apply to")
+        for input <- List("in1.csv", "in*.csv", "in1.parquet", "in*.parquet") do
+          withClue(s"$input: ")(convert(dir, input, s"$parent/out.parquet") shouldBe 1)
+        for input <- List("in1.parquet", "in*.parquet") do
+          withClue(s"$input: ")(convert(dir, input, s"$parent/out.csv") shouldBe 1)
+        for input <- List("in1.csv", "in*.csv") do
+          withClue(s"$input: ")(
+            write(dir, input, s"$parent/out.parquet", InputFormat.Csv) shouldBe 1
+          )
+        merge(dir, s"$parent/out.parquet", "in1.parquet", "in2.parquet") shouldBe 1
+        readOnly.toFile.setWritable(true)
+      }
+    }
 
   "A dry run" should "not create the output's missing parent directories" in withDir { dir =>
     createInput(dir.resolve("in.csv"), Input.Good)

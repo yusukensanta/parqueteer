@@ -109,7 +109,7 @@ private[services] class RawToParquetWriter(
         for
           data <- readDataFile(inputPath, inputFormat, maxRows = maxRows)
           _    <- checkNewOutput(outputPath)
-          _    <- checkInferable(data, schema)
+          _    <- checkRows(data, schema)
         yield data.headOption
     }
 
@@ -131,7 +131,7 @@ private[services] class RawToParquetWriter(
         for
           rows <- readCompatibleJson(paths, schemaMode, (_, _, _) => (), schema)
           _    <- checkNewOutput(outputPath)
-          _    <- checkInferable(rows, schema)
+          _    <- checkRows(rows, schema)
         yield ()
     }
 
@@ -145,17 +145,21 @@ private[services] class RawToParquetWriter(
   ): Either[ParqueteerError, Option[Map[String, CellValue]]] =
     for
       rows <- readDataFile(path, inputFormat, maxRows = Some(1L))
-      // One row says too little about the types to fail on them; none at all
-      // is what the real inference refuses.
-      _ <- if rows.isEmpty then checkInferable(rows, explicitSchema) else Right(())
+      // One row says too little to infer types from; none at all is what the
+      // real inference refuses.
+      _ <-
+        if rows.isEmpty || explicitSchema.isDefined then checkRows(rows, explicitSchema)
+        else Right(())
     yield rows.headOption
 
-  private def checkInferable(
+  // The rows must fit the `--schema` contract, or give a schema without one.
+  private def checkRows(
       rows: List[Map[String, CellValue]],
       explicitSchema: Option[ParquetSchema]
   ): Either[ParqueteerError, Unit] =
-    if explicitSchema.isDefined then Right(())
-    else repository.inferSchemaFromRows(rows.iterator).toParqueteerError.map(_ => ())
+    explicitSchema match
+      case Some(schema) => repository.validateRows(schema, rows.iterator).toParqueteerError
+      case None => repository.inferSchemaFromRows(rows.iterator).toParqueteerError.map(_ => ())
 
   /**
    * Turns `--schema` fields into the ParquetSchema every write path uses, and

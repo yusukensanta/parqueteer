@@ -63,7 +63,8 @@ private[cli] object WriteCommands:
     case RawToParquet(format: InputFormat)
 
   // The one place a format pair is accepted or refused, for real and dry
-  // runs. `unsupported` ends the error message for a refused pair.
+  // runs, followed by the check of the output's directory. `unsupported` ends
+  // the error message for a refused pair.
   private def conversionRoute(
       inputPath: String,
       outputPath: String,
@@ -71,7 +72,7 @@ private[cli] object WriteCommands:
   ): Either[ParqueteerError, ConversionRoute] =
     val inputExt  = FileExtension.of(inputPath)
     val outputExt = FileExtension.of(outputPath)
-    (inputExt, outputExt) match
+    val route     = (inputExt, outputExt) match
       case ("parquet", "parquet") => Right(ConversionRoute.ParquetToParquet)
       case ("parquet", "json")    => Right(ConversionRoute.ParquetToText(OutputFormat.JSON))
       case ("parquet", "ndjson")  => Right(ConversionRoute.ParquetToText(OutputFormat.NDJSON))
@@ -84,6 +85,8 @@ private[cli] object WriteCommands:
             s"Unsupported conversion: $inputExt → $outputExt$unsupported"
           )
         )
+    route.flatMap(r => checkOutputWritable(outputPath).map(_ => r))
+  end conversionRoute
 
   private def singleRoute(inputPath: String, outputPath: String) =
     conversionRoute(
