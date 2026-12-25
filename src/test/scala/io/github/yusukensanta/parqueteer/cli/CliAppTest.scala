@@ -71,33 +71,91 @@ class CliAppTest extends AnyFlatSpec with Matchers:
     CliApp.detectSubcommandHelp(Array("--help")) shouldBe None
   }
 
-  "knownCommands" should "include all expected subcommands" in {
-    val expected =
-      Set(
-        "read",
-        "info",
-        "write",
-        "validate",
-        "convert",
-        "merge",
-        "schema",
-        "schema diff",
-        "stats",
-        "metadata",
-        "count",
-        "config",
-        "completions"
-      )
-    CliApp.knownCommands shouldBe expected
-  }
+  it should "route --help to every command the parser declares" in
+    CliSpec.commands.foreach { c =>
+      val args = c.path.split(' ') :+ "--help"
+      withClue(c.path) {
+        CliApp.detectSubcommandHelp(args) shouldBe Some(c.path)
+        CliApp.shouldShowTopLevelHelp(args) shouldBe false
+      }
+    }
 
-  it should "match every command the parser declares, so --help can't fall back to top-level help" in {
-    CliApp.knownCommands shouldBe CliSpec.commands.map(_.path).toSet
-  }
+  // Command line -> the command whose help it shows; None is the top-level help.
+  private val helpRequests = List(
+    // An argument that is spelled like a command is not one.
+    "read count --help"                 -> Some("read"),
+    "read a.parquet schema diff --help" -> Some("read"),
+    "schema a.parquet diff --help"      -> Some("schema"),
+    "count diff schema -h"              -> Some("count"),
+    "schema diff read count --help"     -> Some("schema diff"),
+    "completions config --help"         -> Some("completions"),
+    "read a.parquet --filter count -h"  -> Some("read"),
+    "merge a b --output schema --help"  -> Some("merge"),
+    "schema diff a b --format json -h"  -> Some("schema diff"),
+    // Options, with or without a value, before the command.
+    "--help read"                       -> Some("read"),
+    "-h schema diff"                    -> Some("schema diff"),
+    "schema --help diff"                -> Some("schema diff"),
+    "--config x.yaml read --help"       -> Some("read"),
+    "--config=x.yaml read --help"       -> Some("read"),
+    "--config count read --help"        -> Some("read"),
+    "--quiet --region r schema diff -h" -> Some("schema diff"),
+    "--config count --help"             -> None,
+    // No command, or an unknown one.
+    "--help"            -> None,
+    "bogus --help"      -> None,
+    "bogus read --help" -> None,
+    "diff --help"       -> None,
+    "- read --help"     -> None
+  )
 
-  "detectSubcommandHelp" should "route metadata --help to the metadata help" in {
-    CliApp.detectSubcommandHelp(Array("metadata", "--help")) shouldBe Some("metadata")
-  }
+  "--help" should "belong to the command named by the leading non-option arguments" in
+    helpRequests.foreach { case (line, expected) =>
+      val args = line.split(' ')
+      withClue(s"$line: ") {
+        CliApp.detectSubcommandHelp(args) shouldBe expected
+        CliApp.shouldShowTopLevelHelp(args) shouldBe expected.isEmpty
+      }
+    }
+
+  it should "not be recognized as an option's value or after --" in
+    List(
+      "read a.parquet --filter --help",
+      "read a.parquet -f -h",
+      "--config --help read a.parquet",
+      "read -- --help",
+      "-- -h",
+      ""
+    ).foreach { line =>
+      val args = line.split(' ').filter(_.nonEmpty)
+      withClue(s"$line: ") {
+        CliApp.detectSubcommandHelp(args) shouldBe None
+        CliApp.shouldShowTopLevelHelp(args) shouldBe false
+      }
+    }
+
+  "--version" should "not be recognized as an option's value or after --" in
+    List(
+      "read a.parquet --filter -V",
+      "read a.parquet -f --version",
+      "--config -V read a.parquet",
+      "merge a b -o -V",
+      "read -- -V",
+      "-- --version"
+    ).foreach(line =>
+      withClue(s"$line: ")(CliApp.shouldShowVersion(line.split(' ')) shouldBe false)
+    )
+
+  it should "be recognized as an option anywhere else" in
+    List(
+      "read a.parquet -V",
+      "read a.parquet --filter x --version",
+      "read a.parquet --filter=x -V",
+      "read a.parquet --stream -V",
+      "--config x.yaml -V",
+      "bogus --version",
+      "read --help -V"
+    ).foreach(line => withClue(s"$line: ")(CliApp.shouldShowVersion(line.split(' ')) shouldBe true))
 
   "applyAppConfig" should "prefer CLI opts over app config" in {
     val opts   = GlobalOptions(profile = Some("cli-profile"), region = Some("us-west-2"))

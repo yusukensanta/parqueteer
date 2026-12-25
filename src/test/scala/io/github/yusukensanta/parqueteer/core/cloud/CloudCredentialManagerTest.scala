@@ -470,6 +470,22 @@ class CloudCredentialManagerTest extends AnyFlatSpec with Matchers:
     result.get.get("fs.s3a.connection.ssl.enabled") should not be "false"
   }
 
+  it should "turn conditional creates off only when PARQUETEER_S3_CONDITIONAL_CREATE says so" in {
+    def enabled(value: Option[String]): Boolean =
+      val mgr = new S3CredentialManager:
+        override def env(key: String): Option[String] =
+          if key == "PARQUETEER_S3_CONDITIONAL_CREATE" then value else None
+      mgr
+        .configureHadoop(S3Location("bucket", "key"))
+        .get
+        .getBoolean("fs.s3a.create.conditional.enabled", true)
+
+    List("false", "FALSE", "0", "no", "off").foreach(v => enabled(Some(v)) shouldBe false)
+    // An unrecognized value keeps the safe default.
+    List(None, Some("true"), Some("1"), Some(""), Some("fasle"))
+      .foreach(v => enabled(v) shouldBe true)
+  }
+
   it should "use endpointOverride from constructor when set, regardless of env" in {
     // endpointOverride takes priority: env() returns override, not sys.env fallback
     val mgr = new S3CredentialManager(endpointOverride = Some("http://config-host:9000"))

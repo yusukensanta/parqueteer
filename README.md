@@ -113,7 +113,8 @@ parqueteer read "s3://bucket/2026-*.parquet"
 # Applies to info, validate, stats, metadata, count, schema, merge, and convert — bounds
 # concurrent connections and in-flight memory instead of opening every match
 # at once. For merge/convert, files are fetched ahead of the single output
-# writer rather than all at once, so output order is unaffected.
+# writer rather than all at once, so output order is unaffected. For read, it
+# applies to the schema check before the first row; rows are read one file at a time.
 parqueteer info "s3://bucket/2026-*.parquet" --file-parallelism 8
 parqueteer merge "s3://bucket/2026-*.parquet" merged.parquet --file-parallelism 8
 ```
@@ -430,7 +431,18 @@ export PARQUETEER_MAX_ROWS=1000
 
 # Path to config file (default: ~/.parqueteer/config.yaml)
 export PARQUETEER_CONFIG=/path/to/config.yaml
+
+# Write to an S3-compatible store that rejects conditional writes (default: true)
+export PARQUETEER_S3_CONDITIONAL_CREATE=false
 ```
+
+parqueteer uploads to S3 with `If-None-Match`, so the store itself refuses to
+replace an object that another writer created while the upload was running. Some
+S3-compatible stores reject that header (HTTP 501) and the write fails. Set
+`PARQUETEER_S3_CONDITIONAL_CREATE=false` only for those: parqueteer then checks
+for an existing object just before it starts to write, and **an object that
+another writer creates at the same path after that check is replaced without an
+error**.
 
 **Precedence**: CLI flags > environment variables > defaults
 

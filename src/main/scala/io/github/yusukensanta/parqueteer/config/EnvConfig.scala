@@ -1,5 +1,6 @@
 package io.github.yusukensanta.parqueteer.config
 
+import io.github.yusukensanta.parqueteer.core.cloud.S3CredentialManager
 import io.github.yusukensanta.parqueteer.core.models.{ColorMode, GlobalOptions}
 import io.github.yusukensanta.parqueteer.core.models.OutputFormat
 import io.github.yusukensanta.parqueteer.core.util.Warnings
@@ -17,6 +18,7 @@ object EnvConfig:
     "PARQUETEER_COLOR",
     "PARQUETEER_VERBOSE",
     "PARQUETEER_MAX_ROWS",
+    S3CredentialManager.ConditionalCreateVar,
     "NO_COLOR"
   )
 

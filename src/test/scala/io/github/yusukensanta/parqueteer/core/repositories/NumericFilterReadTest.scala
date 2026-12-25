@@ -8,8 +8,10 @@ import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.MessageTypeParser
+import org.scalacheck.Gen
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import java.math.{BigDecimal as JBigDecimal, BigInteger}
 import java.nio.file.Files
 import scala.util.Using
@@ -18,7 +20,7 @@ import scala.util.Using
  * Numeric literals in --filter against every numeric physical type, read back sequentially and in parallel.
  * The expected rows come from comparing exact decimal values, so a wrong conversion shows as a wrong row.
  */
-class NumericFilterReadTest extends AnyFlatSpec with Matchers:
+class NumericFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyChecks:
 
   private val repo = new HadoopParquetRepository()
 
@@ -222,6 +224,66 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
       ids(LocalPath(f.getAbsolutePath), "decbin = 2.5", parallelism) shouldBe even
       ids(LocalPath(f.getAbsolutePath), "decbin IN (-1, 7)", parallelism) shouldBe odd
       ids(LocalPath(f.getAbsolutePath), "decbin != 2.5", parallelism) shouldBe odd
+  }
+
+  it should "agree with a plain comparison for IN on decimals of any padding, sign and row group" in {
+    val decimals = MessageTypeParser.parseMessageType(
+      """message m {
+        |  required int64 id;
+        |  optional binary b (DECIMAL(30,1));
+        |  optional fixed_len_byte_array(12) f (DECIMAL(28,1));
+        |  optional group l (LIST) { repeated group list { optional int32 element; } }
+        |}""".stripMargin
+    )
+    val big    = BigInt(2).pow(70)
+    val number = Gen.oneOf(
+      Gen.choose(-4, 4).map(BigInt(_)),
+      Gen.oneOf(BigInt(127), BigInt(128), BigInt(-128), BigInt(-129), big, -big)
+    )
+    // The unscaled values and paddings that the 100 rows of each row group repeat.
+    val cell     = Gen.zip(Gen.option(number), Gen.choose(0, 3))
+    val rowGroup = Gen.choose(1, 3).flatMap(Gen.listOfN(_, cell))
+
+    forAll(Gen.listOfN(4, rowGroup), Gen.nonEmptyListOf(number), minSuccessful(25)) {
+      (groups, list) =>
+        val values = groups.flatMap(cells => List.tabulate(100)(i => cells(i % cells.size)))
+        val f      = Files.createTempFile("parqueteer_in_prop_", ".parquet").toFile
+        f.delete()
+        try
+          // The LIST column makes a sequential read decode through the Group API, as in schemaOf.
+          val factory = new SimpleGroupFactory(decimals)
+          Using.resource(
+            ExampleParquetWriter
+              .builder(new HadoopPath(f.getAbsolutePath))
+              .withType(decimals)
+              .withRowGroupSize(1L)
+              .build()
+          ) { w =>
+            values.zipWithIndex.foreach { case ((value, padding), i) =>
+              val g: Group = factory.newGroup().append("id", i.toLong)
+              value.foreach { v =>
+                g.add("b", fixed(v.bigInteger, v.toByteArray.length + padding))
+                g.add("f", fixed(v.bigInteger, 12))
+              }
+              w.write(g)
+            }
+          }
+          val literals = list.map(v => new JBigDecimal(v.bigInteger, 1).toPlainString)
+          def expected(p: Option[BigInt] => Boolean) =
+            values.zipWithIndex.collect { case ((v, _), i) if p(v) => i.toLong }
+          for
+            col         <- List("b", "f")
+            parallelism <- List(1, 4)
+          do
+            val in = s"$col IN (${literals.mkString(", ")})"
+            withClue(s"$in with --parallel $parallelism: ") {
+              val loc = LocalPath(f.getAbsolutePath)
+              ids(loc, in, parallelism) shouldBe expected(_.exists(list.contains))
+              ids(loc, s"NOT ($in)", parallelism) shouldBe expected(!_.exists(list.contains))
+            }
+        finally f.delete()
+        end try
+    }
   }
 
   it should "keep nulls in NOT ( IN ) when the list holds every other value" in {

@@ -122,6 +122,9 @@ private[cli] object ReadCommands:
       )
     val writer = buildRowStreamWriter(format, globalOptions)
     val result =
-      runWithDeferredBegin(writer, service.streamReadMulti(paths, readConfig, schemaMode))
+      runWithDeferredBegin(
+        writer,
+        service.streamReadMulti(paths, readConfig, schemaMode, globalOptions.fileParallelism)
+      )
     exitCodeForStreamResult(result, globalOptions)
 end ReadCommands
