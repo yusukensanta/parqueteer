@@ -84,7 +84,8 @@ class WriteSchemaContractTest extends AnyFlatSpec with Matchers:
       WriteCommand(in, inferred, inputFormat = InputFormat.NDJson),
       quiet
     ) shouldBe 0
-    val schemaJson = CliOutputFormatter.formatSchemaJson(service.getFileInfo(inferred).toOption.get)
+    val schemaJson =
+      CliOutputFormatter.formatSchemaJson(service.getFileInfo(inferred).toOption.get).spaces2
 
     val again = dir.resolve("again.parquet").toString
     WriteCommands.executeWrite(
@@ -278,7 +279,8 @@ class WriteSchemaContractTest extends AnyFlatSpec with Matchers:
       WriteCommand(in, inferred, inputFormat = InputFormat.NDJson),
       quiet
     ) shouldBe 0
-    val schemaJson = CliOutputFormatter.formatSchemaJson(service.getFileInfo(inferred).toOption.get)
+    val schemaJson =
+      CliOutputFormatter.formatSchemaJson(service.getFileInfo(inferred).toOption.get).spaces2
 
     val again = dir.resolve("again.parquet").toString
     WriteCommands.executeWrite(

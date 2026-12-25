@@ -14,8 +14,8 @@ import io.github.yusukensanta.parqueteer.core.formatters.JSONFormatter.given
 
 private[cli] object CliOutputFormatter:
 
-  def formatInfoJson(file: ParquetFile, verbose: Boolean = false): String =
-    file.metadata.fold(Json.obj().spaces2) { m =>
+  def formatInfoJson(file: ParquetFile, verbose: Boolean = false): Json =
+    file.metadata.fold(Json.obj()) { m =>
       val base = Json.obj(
         "fileSize"        -> Json.fromLong(m.fileSize),
         "compressionType" -> m.compressionType
@@ -48,8 +48,7 @@ private[cli] object CliOutputFormatter:
               )
             )
           )
-          .spaces2
-      else base.spaces2
+      else base
     }
 
   def formatRowGroupsTable(rowGroups: List[RowGroupInfo]): String =
@@ -76,8 +75,8 @@ private[cli] object CliOutputFormatter:
       "maxRepetitionLevel" -> Json.fromInt(c.maxRepetitionLevel)
     )
 
-  def formatSchemaJson(file: ParquetFile): String =
-    file.schema.fold(Json.obj().spaces2) { s =>
+  def formatSchemaJson(file: ParquetFile): Json =
+    file.schema.fold(Json.obj()) { s =>
       Json
         .obj(
           "totalRowCount" -> Json.fromLong(s.totalRowCount),
@@ -93,7 +92,6 @@ private[cli] object CliOutputFormatter:
             )
           })
         )
-        .spaces2
     }
 
   def formatStatsTable(stats: FileStats): String =
@@ -121,7 +119,7 @@ private[cli] object CliOutputFormatter:
     }
     sb.toString.stripTrailing()
 
-  def formatStatsJson(stats: FileStats): String =
+  def formatStatsJson(stats: FileStats): Json =
     Json
       .obj(
         "totalRows"     -> Json.fromLong(stats.totalRows),
@@ -144,7 +142,6 @@ private[cli] object CliOutputFormatter:
           )
         })
       )
-      .spaces2
 
   def formatSchemaDiffTable(
       file1: String,
@@ -209,8 +206,8 @@ private[cli] object CliOutputFormatter:
       )
       .spaces2
 
-  def formatCountJson(count: Long): String =
-    Json.obj("count" -> Json.fromLong(count)).spaces2
+  def formatCountJson(count: Long): Json =
+    Json.obj("count" -> Json.fromLong(count))
 
   def formatBytesForDisplay(bytes: Long): String =
     io.github.yusukensanta.parqueteer.core.util.ByteFormatter.format(bytes)

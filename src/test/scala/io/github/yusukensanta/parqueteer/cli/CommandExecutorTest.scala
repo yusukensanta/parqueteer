@@ -189,6 +189,43 @@ class CommandExecutorTest extends CliTestSupport:
     code shouldBe 0
   }
 
+  private val inspectCommands: List[(String, (String, OutputFormat) => Command)] = List(
+    "InfoCommand"     -> ((path, format) => InfoCommand(path, format)),
+    "SchemaCommand"   -> ((path, format) => SchemaCommand(path, format)),
+    "StatsCommand"    -> ((path, format) => StatsCommand(path, format)),
+    "MetadataCommand" -> ((path, format) => MetadataCommand(path, format)),
+    "CountCommand"    -> ((path, format) => CountCommand(path, format))
+  )
+
+  inspectCommands.foreach { case (label, command) =>
+    label should "render a glob's files like the single file, tagged or in blocks" in {
+      val service                                 = new ParquetService(multiMatchRepo)
+      def run(path: String, format: OutputFormat) = captureStdout(
+        CommandExecutor.execute(command(path, format), service, GlobalOptions())
+      )
+      val paths = List("/data/a.parquet", "/data/b.parquet")
+
+      val (jsonCode, json) = run("/data/*.parquet", OutputFormat.JSON)
+      jsonCode shouldBe 0
+      val single = io.circe.parser.parse(run("/data/a.parquet", OutputFormat.JSON)._2)
+      io.circe.parser.parse(json).map(_.asArray.map(_.toList)) shouldBe single.map { report =>
+        Some(paths.map { path =>
+          io.circe.Json
+            .obj(
+              "path"   -> io.circe.Json.fromString(path),
+              "status" -> io.circe.Json.fromString("ok")
+            )
+            .deepMerge(report)
+        })
+      }
+
+      val (tableCode, table) = run("/data/*.parquet", OutputFormat.Table)
+      tableCode shouldBe 0
+      val text = run("/data/a.parquet", OutputFormat.Table)._2
+      table shouldBe paths.map(path => s"==> $path <==\n$text").mkString("\n")
+    }
+  }
+
   "ValidateCommand" should "aggregate exit code 1 when one matched file is invalid" in {
     val repo = new FakeParquetRepository(
       validateResult = Success(List("corrupt row group"))

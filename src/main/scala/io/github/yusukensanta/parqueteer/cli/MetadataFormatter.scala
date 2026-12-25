@@ -25,7 +25,7 @@ private[cli] object MetadataFormatter:
     if flat.length <= maxLen then flat
     else s"${flat.take(maxLen)}… (${value.length} chars)"
 
-  def formatJson(report: ParquetMetadataReport): String =
+  def formatJson(report: ParquetMetadataReport): Json =
     def optLong(o: Option[Long])  = o.fold(Json.Null)(Json.fromLong)
     def optStr(o: Option[String]) = o.fold(Json.Null)(Json.fromString)
     def optInt(o: Option[Int])    = o.fold(Json.Null)(Json.fromInt)
@@ -94,7 +94,6 @@ private[cli] object MetadataFormatter:
           )
         })
       )
-      .spaces2
   end formatJson
 
   private case class Col(title: String, width: Int, rightAligned: Boolean = false)
