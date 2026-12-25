@@ -185,7 +185,15 @@ class ParquetService(
   def writeTextOutput(outputPath: String)(
       write: java.io.OutputStream => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
-    parseLocation(outputPath).flatMap(streamWrite.writeNewOutput(_)(write))
+    parseLocation(outputPath)
+      .map {
+        // The parser trims a local path and resolves ".." in its text, which
+        // names another file when a symlink precedes the "..". Write to the
+        // path as given, as the operating system resolves it.
+        case _: LocalPath => LocalPath(outputPath)
+        case cloud        => cloud
+      }
+      .flatMap(streamWrite.writeNewOutput(_)(write))
 
   def getStats(path: String): Either[ParqueteerError, FileStats] =
     for

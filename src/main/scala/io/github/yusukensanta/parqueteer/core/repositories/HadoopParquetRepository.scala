@@ -577,12 +577,14 @@ class HadoopParquetRepository(
 
   // createDirectories reports a file in the place of a directory as
   // FileAlreadyExistsException, which must not be taken for an existing output.
+  // Before JDK 19 it does so for a symlink to a directory too, hence the check.
   private def prepareOutputDirectory(dir: java.nio.file.Path): Unit =
-    try java.nio.file.Files.createDirectories(dir)
+    try if !java.nio.file.Files.isDirectory(dir) then java.nio.file.Files.createDirectories(dir)
     catch
       case ex: java.nio.file.FileAlreadyExistsException =>
         throw new IOException(s"Output directory path is not a directory: ${ex.getFile}", ex)
-    if !java.nio.file.Files.isWritable(dir) then
+    // Not a directory here means a ".." below a missing one: the open reports it.
+    if java.nio.file.Files.isDirectory(dir) && !java.nio.file.Files.isWritable(dir) then
       throw new IOException(s"Output directory is not writable: $dir")
 
   def readStats(file: ParquetFile): Try[FileStats] =

@@ -19,23 +19,22 @@ private[cli] object StreamingOutput:
   )(
       doRead: RowStreamWriter => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
-    service.writeTextOutput(outputPath)(streamText(_, outFormat)(doRead))
+    val writeError =
+      if StorageLocationParser.hasCloudScheme(outputPath) then "Output stream write error"
+      else "Output stream write error (disk full or broken pipe)"
+    service.writeTextOutput(outputPath)(streamText(_, outFormat, writeError)(doRead))
 
   // Runs `doRead` over a RowStreamWriter on `out` and flushes it, leaving
   // `out` open: the caller closes (commits) it. PrintStream swallows write
-  // errors, so they are surfaced through checkError.
-  private def streamText(out: java.io.OutputStream, outFormat: OutputFormat)(
+  // errors, so they are surfaced through checkError, as `writeError`.
+  private def streamText(out: java.io.OutputStream, outFormat: OutputFormat, writeError: String)(
       doRead: RowStreamWriter => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
     val ps     = new java.io.PrintStream(new java.io.BufferedOutputStream(out, 1 << 16))
     val result = doRead(RowStreamWriter(outFormat, ps))
     ps.flush()
     if ps.checkError() && result.isRight then
-      Left(
-        ParqueteerError.IOError(
-          new java.io.IOException("Output stream write error (disk full or broken pipe)")
-        )
-      )
+      Left(ParqueteerError.IOError(new java.io.IOException(writeError)))
     else result
 
   private[cli] def runWithDeferredBegin(

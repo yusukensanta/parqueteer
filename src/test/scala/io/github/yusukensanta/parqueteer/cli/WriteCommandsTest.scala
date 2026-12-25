@@ -166,6 +166,55 @@ class WriteCommandsTest extends CliTestSupport:
       filesIn(dir) shouldBe List("out.csv")
     }
 
+  it should "write a local text output through a symlinked directory" in
+    inTempDir { dir =>
+      val target = Files.createDirectory(dir.resolve("target"))
+      val link   = Files.createSymbolicLink(dir.resolve("link"), target)
+      convertTo(link.resolve("out.csv")) shouldBe Right(())
+      convertTo(link.resolve("sub/out.csv")) shouldBe Right(())
+      filesIn(target) shouldBe List("out.csv", "sub")
+    }
+
+  it should "resolve '..' after a symlink in a local text output as the operating system does" in
+    inTempDir { dir =>
+      val other = Files.createDirectories(dir.resolve("other/target")).getParent
+      val out   = Files
+        .createSymbolicLink(dir.resolve("link"), other.resolve("target"))
+        .resolve("../out.csv")
+      convertTo(out) shouldBe Right(())
+      filesIn(other) shouldBe List("out.csv", "target")
+      filesIn(dir) shouldBe List("link", "other")
+      convertTo(out) shouldBe Left(ParqueteerError.OutputExists(out.toString))
+    }
+
+  it should "keep a leading space in the name of a local text output" in {
+    val out     = java.nio.file.Paths.get(" pqt683-lead.csv")
+    val trimmed = java.nio.file.Paths.get("pqt683-lead.csv")
+    try
+      convertTo(out) shouldBe Right(())
+      Files.exists(out) shouldBe true
+      Files.exists(trimmed) shouldBe false
+    finally List(out, trimmed).foreach(Files.deleteIfExists)
+  }
+
+  it should "suggest a full disk for a failed write to a local text output only" in {
+    def writeError(outputPath: String): String =
+      val repo = new FakeParquetRepository():
+        override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+          Success(new java.io.OutputStream:
+            override def write(b: Int): Unit = throw new java.io.IOException("refused"))
+      WriteCommands
+        .performConvert(newService(repo), "input.parquet", outputPath, ConversionConfig())
+        .left
+        .toOption
+        .get
+        .userMessage
+    writeError("pqt683-full.csv") should include("write error (disk full or broken pipe)")
+    val cloud = writeError("s3://bucket/out.csv")
+    cloud should include("Output stream write error")
+    cloud should not include "disk full"
+  }
+
   it should "delete the partial local output when the read fails, whatever the file name" in
     inTempDir { dir =>
       val failing = new LocalOutputRepository(process =>
