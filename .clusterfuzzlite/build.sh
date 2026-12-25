@@ -27,7 +27,17 @@ for entry in "${ENTRIES[@]}"; do
   fi
 done
 
-for fuzzer in FilterParserFuzzer CsvParserFuzzer LtsvParserFuzzer SizeParserFuzzer; do
+# Small valid parquet files as <target>_seed_corpus.zip, which the fuzzing engine unpacks.
+java -cp "$CLASSPATH_LINE" io.github.yusukensanta.parqueteer.fuzz.ParquetSeedCorpus "$OUT"
+
+for fuzzer in FilterParserFuzzer CsvParserFuzzer LtsvParserFuzzer SizeParserFuzzer \
+  ParquetFileFuzzer ParquetFooterFuzzer; do
+  # The parquet targets load thousands of Hadoop classes: instrument only the code to
+  # fuzz, or the start takes minutes and each input is slow.
+  case "$fuzzer" in
+    Parquet*) driver_args="'--instrumentation_includes=io.github.yusukensanta.**:org.apache.parquet.**:shaded.parquet.**'" ;;
+    *) driver_args="" ;;
+  esac
   echo "#!/bin/bash
 # LLVMFuzzerTestOneInput for fuzzer detection.
 this_dir=\$(dirname \"\$0\")
@@ -40,7 +50,7 @@ JAVA_HOME=\$this_dir/jdk LD_LIBRARY_PATH=\"\$this_dir/jdk/lib/server\":\$this_di
 \$this_dir/jazzer_driver --agent_path=\$this_dir/jazzer_agent_deploy.jar \
 --cp=$RUNTIME_CLASSPATH \
 --target_class=io.github.yusukensanta.parqueteer.fuzz.$fuzzer \
---jvm_args=\"\$mem_settings:-Djava.awt.headless=true\" \
+--jvm_args=\"\$mem_settings:-Djava.awt.headless=true\" $driver_args \
 \$@" > "$OUT/$fuzzer"
   chmod +x "$OUT/$fuzzer"
 done
