@@ -85,10 +85,9 @@ trait ParquetRepository:
   /**
    * Full footer metadata (file, key-value, per-row-group and per-column-chunk
    * detail). Defaults to failing so fake repositories used in unit tests don't
-   * have to implement it to keep compiling. `options` opts into the costlier
-   * parts: rarely needed footer fields (`extended`, one more footer read) and
-   * the column/offset indexes and page headers (`index`/`pages`, which read
-   * the file beyond its footer).
+   * have to implement it to keep compiling. `options` opts into rarely needed
+   * footer fields (`extended`) and into the column/offset indexes and page
+   * headers (`index`/`pages`, which read the file beyond its footer).
    */
   def readDetailedMetadata(
       file: ParquetFile,
