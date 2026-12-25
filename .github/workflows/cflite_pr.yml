@@ -36,7 +36,10 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 180
+          # Shared by the six targets: 45 s each, plus up to 10 s if one starts slowly.
+          fuzz-seconds: 270
+          # A reproduction may take 30 s, start included: too short for some slow inputs.
+          report-unreproducible-crashes: true
           mode: code-change
           sanitizer: address
           output-sarif: false

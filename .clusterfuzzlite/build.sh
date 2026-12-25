@@ -27,7 +27,24 @@ for entry in "${ENTRIES[@]}"; do
   fi
 done
 
-for fuzzer in FilterParserFuzzer CsvParserFuzzer LtsvParserFuzzer SizeParserFuzzer; do
+# Small valid parquet files as <target>_seed_corpus.zip, which the fuzzing engine unpacks.
+java -cp "$CLASSPATH_LINE" io.github.yusukensanta.parqueteer.fuzz.ParquetSeedCorpus "$OUT"
+
+# OmitStackTraceInFastThrow is off because the JVM otherwise drops the stack trace of an
+# exception it has thrown often, and ParquetFuzzers.scala tells known defects by theirs.
+for fuzzer in FilterParserFuzzer CsvParserFuzzer LtsvParserFuzzer SizeParserFuzzer \
+  ParquetFileFuzzer ParquetFooterFuzzer; do
+  # The parquet targets load thousands of Hadoop classes. Instrument only the code to
+  # fuzz: ClusterFuzzLite kills a target that starts more than 10 s late, and drops a
+  # crash that it cannot reproduce within 30 s, start included.
+  case "$fuzzer" in
+    Parquet*)
+      classes='io.github.yusukensanta.**:org.apache.parquet.**:shaded.parquet.org.apache.thrift.**'
+      driver_args="'--instrumentation_includes=$classes' '--custom_hook_includes=$classes' \
+'--instrumentation_excludes=org.apache.parquet.column.values.**'"
+      ;;
+    *) driver_args="" ;;
+  esac
   echo "#!/bin/bash
 # LLVMFuzzerTestOneInput for fuzzer detection.
 this_dir=\$(dirname \"\$0\")
@@ -40,7 +57,7 @@ JAVA_HOME=\$this_dir/jdk LD_LIBRARY_PATH=\"\$this_dir/jdk/lib/server\":\$this_di
 \$this_dir/jazzer_driver --agent_path=\$this_dir/jazzer_agent_deploy.jar \
 --cp=$RUNTIME_CLASSPATH \
 --target_class=io.github.yusukensanta.parqueteer.fuzz.$fuzzer \
---jvm_args=\"\$mem_settings:-Djava.awt.headless=true\" \
+--jvm_args=\"\$mem_settings:-XX:-OmitStackTraceInFastThrow:-Djava.awt.headless=true\" $driver_args \
 \$@" > "$OUT/$fuzzer"
   chmod +x "$OUT/$fuzzer"
 done
