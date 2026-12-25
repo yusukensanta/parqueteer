@@ -1579,12 +1579,10 @@ class ParquetRepositoryIntegrationTest extends AnyFlatSpec with Matchers:
   // ── DECIMAL round-trip (regression) ───────────────────────────────────────
   //
   // ParquetSchemaBuilder previously declared every DECIMAL column as BINARY.
-  // That's valid per the Parquet spec, but parquet4s's reader (which parqueteer
-  // uses for read/streamContent) only supports DECIMAL backed by
-  // INT32/INT64/FIXED_LEN_BYTE_ARRAY -- so a file parqueteer wrote with a
-  // DECIMAL column could never be read back by parqueteer itself, failing
-  // with "BINARY is unsupported as a decimal type". These write-then-read
-  // each precision tier the physical-type choice now covers.
+  // That's valid per the Parquet spec, but some readers (parquet4s, which
+  // parqueteer read through then) fail on it with "BINARY is unsupported as a
+  // decimal type". These write-then-read each precision tier the physical-type
+  // choice now covers.
 
   "ParquetRepository" should "round-trip a DECIMAL column through the INT32 tier (precision <= 9)" taggedAs IntegrationTest in {
     val loc  = LocalPath(tempFile().getAbsolutePath)

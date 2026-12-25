@@ -7,7 +7,7 @@ import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.io.api.Binary
-import org.apache.parquet.schema.{MessageType, MessageTypeParser}
+import org.apache.parquet.schema.MessageTypeParser
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import java.math.{BigDecimal as JBigDecimal, BigInteger}
@@ -22,15 +22,7 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
 
   private val repo = new HadoopParquetRepository()
 
-  // parquet4s cannot decode a DECIMAL stored as BINARY (#680), so that column goes in a file with a
-  // LIST column, which a sequential read decodes through the Group API.
-  private def schemaOf(binaryDecimal: Boolean): MessageType =
-    val extra =
-      if binaryDecimal then
-        "optional binary decbin (DECIMAL(30,3)); " +
-          "optional group l (LIST) { repeated group list { optional int32 element; } }"
-      else ""
-    MessageTypeParser.parseMessageType(s"""
+  private val schema = MessageTypeParser.parseMessageType("""
     message m {
       required int64 id;
       optional int32 i32;
@@ -41,12 +33,10 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
       optional double d;
       optional int32 dec32 (DECIMAL(5,3));
       optional int64 dec64 (DECIMAL(18,3));
+      optional binary decbin (DECIMAL(30,3));
       optional fixed_len_byte_array(9) decfix (DECIMAL(20,3));
       optional group n { optional int32 k; optional double x; }
-      $extra
     }""")
-
-  private val schema = schemaOf(binaryDecimal = true)
 
   private val RowCount = 1000
 
@@ -82,12 +72,8 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
     Binary.fromConstantByteArray(pad ++ bytes)
 
   // About ten row groups: parquet-mr checks the 1-byte row-group size every 100 records.
-  private lazy val flatFile       = writeFile(binaryDecimal = false)
-  private lazy val fileWithBinary = writeFile(binaryDecimal = true)
-
-  private def writeFile(binaryDecimal: Boolean): LocalPath =
-    val schema = schemaOf(binaryDecimal)
-    val f      = Files.createTempFile("parqueteer_numeric_", ".parquet").toFile
+  private lazy val testFile: LocalPath =
+    val f = Files.createTempFile("parqueteer_numeric_", ".parquet").toFile
     f.delete()
     f.deleteOnExit()
     val factory = new SimpleGroupFactory(schema)
@@ -111,7 +97,7 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
           g.add("d", whole(t) / 4.0)
           g.add("dec32", unscaled.intValue)
           g.add("dec64", unscaled.longValue)
-          if binaryDecimal then g.add("decbin", Binary.fromConstantByteArray(unscaled.toByteArray))
+          g.add("decbin", Binary.fromConstantByteArray(unscaled.toByteArray))
           g.add("decfix", fixed(unscaled, 9))
           n.add("k", whole(t))
           n.add("x", whole(t) / 4.0)
@@ -121,7 +107,7 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
     }
     LocalPath(f.getAbsolutePath)
 
-  end writeFile
+  end testFile
 
   private def ids(file: LocalPath, filter: String, parallelism: Int): List[Long] =
     repo
@@ -138,11 +124,7 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers:
     }
     for parallelism <- List(1, 4) do
       withClue(s"$filter with --parallel $parallelism: ") {
-        ids(
-          if col == "decbin" then fileWithBinary else flatFile,
-          filter,
-          parallelism
-        ) shouldBe expected
+        ids(testFile, filter, parallelism) shouldBe expected
       }
 
   // Literals inside each column's range, on and between its values, and far outside it.

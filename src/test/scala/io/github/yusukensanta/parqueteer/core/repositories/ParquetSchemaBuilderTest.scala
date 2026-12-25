@@ -418,10 +418,8 @@ class ParquetSchemaBuilderTest extends AnyFlatSpec with Matchers:
   }
 
   it should "infer INT32+DECIMAL for CellValue.Dec (not STRING or DOUBLE)" in {
-    // precision 2 (bare "42") -- parquet4s's reader only supports DECIMAL
-    // backed by INT32/INT64/FIXED_LEN_BYTE_ARRAY, not BINARY (see
-    // decimalPhysicalType) -- a BINARY-backed choice here would write a file
-    // parqueteer's own `read` couldn't decode back.
+    // precision 2 (bare "42") -- never BINARY, which some readers can't decode
+    // as a DECIMAL (see decimalPhysicalType).
     val data =
       List(Map[String, CellValue]("x" -> CellValue.Dec(BigDecimal(42))))
     val mt    = ParquetSchemaBuilder.inferSchemaFromData(data)
@@ -709,12 +707,8 @@ class ParquetSchemaBuilderTest extends AnyFlatSpec with Matchers:
     field.getTypeLength shouldBe 16
   }
 
-  "ParquetSchemaBuilder.decimalPhysicalType" should "choose INT32/INT64/FIXED_LEN_BYTE_ARRAY matching what parquet4s's reader supports" in {
-    // parquet4s's ParquetRecordConverter.createConverter only handles DECIMAL
-    // backed by INT32, INT64, or FIXED_LEN_BYTE_ARRAY -- plain BINARY throws
-    // ParquetDecodingException("BINARY is unsupported as a decimal type") at
-    // read time. This is the actual contract the physical-type choice must
-    // satisfy, not an arbitrary preference.
+  "ParquetSchemaBuilder.decimalPhysicalType" should "choose INT32/INT64/FIXED_LEN_BYTE_ARRAY by precision, never BINARY" in {
+    // Some readers (parquet4s, for one) can't decode a DECIMAL stored as BINARY.
     ParquetSchemaBuilder.decimalPhysicalType(1) shouldBe (PrimitiveTypeName.INT32, None)
     ParquetSchemaBuilder.decimalPhysicalType(9) shouldBe (PrimitiveTypeName.INT32, None)
     ParquetSchemaBuilder.decimalPhysicalType(10) shouldBe (PrimitiveTypeName.INT64, None)

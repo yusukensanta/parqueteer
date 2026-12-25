@@ -165,25 +165,6 @@ private[repositories] object ParquetSchemaBuilder:
         group.getType(0).isRepetition(Type.Repetition.REPEATED)
     )(group.getType(0))
 
-  /**
-   * True when a top-level group holds a repeated field at any depth (a LIST's
-   * repeated layer, or a repeated field nested in a record), MAPs aside.
-   * parquet4s keeps only the last value of a repeated field nested in a
-   * record and skips some list layouts, so such a schema is read with the
-   * Group API (ParquetRecordDecoder.decodeGroup), as the parallel reader does.
-   */
-  private[repositories] def needsGroupDecoding(schema: MessageType): Boolean =
-    def holdsRepeated(g: GroupType): Boolean =
-      !g.getLogicalTypeAnnotation.isInstanceOf[LogicalTypeAnnotation.MapLogicalTypeAnnotation] &&
-        g.getFields.asScala.exists(f =>
-          f.isRepetition(Type.Repetition.REPEATED) || (!f.isPrimitive && holdsRepeated(
-            f.asGroupType
-          ))
-        )
-    schema.getFields.asScala.exists(f =>
-      !f.isPrimitive && !f.isRepetition(Type.Repetition.REPEATED) && holdsRepeated(f.asGroupType)
-    )
-
   /** True for a LIST-annotated group with a layout [[listElement]] understands. */
   private[repositories] def isListGroup(group: GroupType): Boolean =
     group.getLogicalTypeAnnotation.isInstanceOf[LogicalTypeAnnotation.ListLogicalTypeAnnotation] &&
@@ -246,13 +227,9 @@ private[repositories] object ParquetSchemaBuilder:
 
   // Physical Parquet type to declare for a DECIMAL column of the given
   // precision, and (for FIXED_LEN_BYTE_ARRAY only) the byte length to declare
-  // alongside it. This is NOT an arbitrary choice: parquet4s's reader
-  // (ParquetRecordConverter.createConverter, which parqueteer's own
-  // read/streamContent path uses) only supports DECIMAL backed by INT32,
-  // INT64, or FIXED_LEN_BYTE_ARRAY -- plain BINARY throws
-  // ParquetDecodingException("BINARY is unsupported as a decimal type") at
-  // read time despite being spec-valid. Writing BINARY-backed DECIMAL here
-  // would produce a file parqueteer itself could never read back.
+  // alongside it. BINARY is valid by the spec and parqueteer reads it, but
+  // some readers (parquet4s, and so parqueteer through 0.9.7) do not, so it is
+  // never written.
   private[repositories] def decimalPhysicalType(
       precision: Int
   ): (PrimitiveTypeName, Option[Int]) =
