@@ -310,10 +310,10 @@ Or use your IDE (IntelliJ IDEA, VS Code with Metals):
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
 
-- ✅ Static analysis (`scalafix --check`)
+- ✅ Checks code formatting (`scalafmtCheckAll`) first, so a formatting error fails before compiling and testing
+- ✅ Static analysis (`scalafix --check`, Java 21 job)
 - ✅ Compiles and runs all tests on Java 17 and 21
 - ✅ Enforces the coverage minimums (Java 21 job)
-- ✅ Checks code formatting (`scalafmtCheckAll`)
 - ✅ Checks architecture boundaries: `core` must not reference `cli`, and `core.util` must not import any other parqueteer package
 - ✅ Runs the S3 integration tests against a RustFS container
 
