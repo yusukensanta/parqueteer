@@ -18,6 +18,16 @@ class PrettyFormatterTest extends AnyFlatSpec with Matchers:
   private def stripAnsi(s: String): String =
     s.replaceAll("\\x1B\\[[^m]*m", "")
 
+  private def captureStderr[A](block: => A): (A, String) =
+    val baos = new java.io.ByteArrayOutputStream()
+    val ps   = new java.io.PrintStream(baos, true, "UTF-8")
+    val old  = System.err
+    System.setErr(ps)
+    try
+      val result = block
+      (result, baos.toString("UTF-8"))
+    finally System.setErr(old)
+
   "PrettyFormatter" should "emit ANSI codes when useColors = true" in {
     val result =
       new PrettyFormatter(useColors = true).formatContent(content, None)
@@ -68,6 +78,90 @@ class PrettyFormatterTest extends AnyFlatSpec with Matchers:
     val empty  = FileContent(rows = Nil, totalRows = 0L, isPartial = false)
     val result = new PrettyFormatter(useColors = false).formatContent(empty, None)
     result shouldBe new TableFormatter().formatContent(empty, None)
+  }
+
+  // The cap and its notices are the table format's: a colored table must show
+  // the same rows, and say the same about the ones it leaves out.
+  it should "cap rows like the table format and say how many it left out" in {
+    val big = FileContent(
+      rows = List.tabulate(10_001)(i => Map("id" -> CellValue.I64(i + 1L))),
+      totalRows = 25_000L,
+      isPartial = true
+    )
+    val (result, stderr) = captureStderr(
+      new PrettyFormatter(useColors = true).formatContent(big, None)
+    )
+    val lines = stripAnsi(result).linesIterator.toList
+    lines.count(_.startsWith("│")) shouldBe 10_001 // header + 10,000 rows
+    lines.last shouldBe "25000 rows total (showing first 10000)"
+    stderr should include("10001 rows exceeds table limit (10000)")
+  }
+
+  it should "show every row and no warning at exactly 10,000 rows" in {
+    val edge = FileContent(
+      rows = List.tabulate(10_000)(i => Map("id" -> CellValue.I64(i + 1L))),
+      totalRows = 10_000L,
+      isPartial = false
+    )
+    val (result, stderr) = captureStderr(
+      new PrettyFormatter(useColors = true).formatContent(edge, None)
+    )
+    val lines = stripAnsi(result).linesIterator.toList
+    lines.count(_.startsWith("│")) shouldBe 10_001
+    lines.last shouldBe "10000 rows (showing all)"
+    stderr shouldBe ""
+  }
+
+  it should "draw exactly the table format's text once the colors are removed" in {
+    val rows = List(
+      Map(
+        "名前"            -> CellValue.Str("日本語"),
+        "a\nb\u001b[2J" -> CellValue.Str("tab\there\u001b[31m"),
+        "long"          -> CellValue.Str("漢" * 40)
+      ),
+      Map("long" -> CellValue.Null, "late" -> CellValue.Bool(false))
+    )
+    val c = FileContent(rows, totalRows = 9L, isPartial = true)
+    stripAnsi(new PrettyFormatter(useColors = true).formatContent(c, None)) shouldBe
+      new TableFormatter().formatContent(c, None)
+
+    val noColumns = FileContent(List(Map.empty[String, CellValue]), 1L, isPartial = false)
+    stripAnsi(new PrettyFormatter(useColors = true).formatContent(noColumns, None)) shouldBe
+      new TableFormatter().formatContent(noColumns, None)
+  }
+
+  it should "color the borders, header, summary and each cell by its type" in {
+    val esc = "\u001b["
+    val c   = FileContent(
+      List(
+        Map(
+          "i" -> CellValue.I64(1L),
+          "f" -> CellValue.F64(2.5),
+          "t" -> CellValue.Bool(true),
+          "n" -> CellValue.Bool(false)
+        ),
+        Map("i" -> CellValue.Null, "s" -> CellValue.Str("x"))
+      ),
+      totalRows = 2L,
+      isPartial = false
+    )
+    def dim(s: String)                = s"${esc}2m${s}${esc}0m"
+    def line(cells: List[String])     = cells.mkString(dim("│"), dim("│"), dim("│"))
+    def row(cells: (String, String)*) =
+      line(cells.toList.map { case (code, text) =>
+        s"${esc}${code}m${text}${esc}0m" + " " * (5 - text.length)
+      })
+    val rule     = List.fill(5)("─" * 5)
+    val expected = List(
+      dim(rule.mkString("┌", "┬", "┐")),
+      line(List("i", "f", "t", "n", "s").map(h => s"${esc}1m${esc}36m${h}${esc}0m    ")),
+      dim(rule.mkString("├", "┼", "┤")),
+      row("34" -> "1", "35"   -> "2.5", "32" -> "true", "31" -> "false", "2" -> "null"),
+      row("2"  -> "null", "2" -> "null", "2" -> "null", "2"  -> "null", "0"  -> "x"),
+      dim(rule.mkString("└", "┴", "┘")),
+      s"${esc}32m2 rows (showing all)${esc}0m"
+    ).mkString("\n")
+    new PrettyFormatter(useColors = true).formatContent(c, None) shouldBe expected
   }
 
   "PrettyFormatter.formatSchema" should "include ANSI codes when useColors = true" in {

@@ -7,6 +7,30 @@ import io.github.yusukensanta.parqueteer.core.models.{
   ParquetSchema
 }
 
+/**
+ * Decorates the parts of a table that [[TableFormatter]] draws. Text arrives
+ * sanitized, truncated and without its padding, so a style may add zero-width
+ * codes such as colors but must not change what is displayed.
+ */
+private[formatters] trait TableStyle:
+  def border(text: String): String
+  def header(text: String): String
+  def cell(text: String, value: CellValue): String
+  def summary(text: String): String
+  def noData(text: String): String
+
+private[formatters] object TableStyle:
+
+  object Plain extends TableStyle:
+    override def border(text: String): String                 = text
+    override def header(text: String): String                 = text
+    override def cell(text: String, value: CellValue): String = text
+    override def summary(text: String): String                = text
+    override def noData(text: String): String                 = text
+
+/** A row in column order, with each cell's display text formatted once. */
+final private[formatters] case class TableRow(values: List[CellValue], texts: List[String])
+
 class TableFormatter extends OutputFormatter:
   private val MaxColumnWidth = 50
   private val MinColumnWidth = 5
@@ -15,8 +39,15 @@ class TableFormatter extends OutputFormatter:
   override def formatContent(
       content: FileContent,
       schema: Option[ParquetSchema]
+  ): String = formatContent(content, schema, TableStyle.Plain)
+
+  /** The table and pretty formats: same rows, widths and row cap, different style. */
+  private[formatters] def formatContent(
+      content: FileContent,
+      schema: Option[ParquetSchema],
+      style: TableStyle
   ): String =
-    if content.rows.isEmpty then "No data to display"
+    if content.rows.isEmpty then style.noData("No data to display")
     else
       val (rows, effectiveContent) =
         if content.rows.size > MaxTableRows then
@@ -27,44 +58,19 @@ class TableFormatter extends OutputFormatter:
           val truncated = content.rows.take(MaxTableRows)
           (truncated, content.copy(rows = truncated, isPartial = true))
         else (content.rows, content)
-      val columns = extractColumns(rows, schema)
-
-      // Pre-format all cell values once: calculateColumnWidths and drawRow both
-      // need the formatted string, so computing it twice per cell is wasteful.
+      val columns     = extractColumns(rows, schema)
       val columnIndex = OutputFormatter.indexColumns(columns)
-      val fmtRows     = rows.map { row =>
-        val values = OutputFormatter.projectRow(row, columnIndex, columns.length)
-        values.iterator.map(v => if v == null then "null" else formatValue(v)).toList
-      }
-      val columnWidths =
-        val ws = columns.map(c => displayWidth(CellValue.sanitizeInline(c))).toArray
-        fmtRows.foreach(vs =>
-          vs.zipWithIndex.foreach { case (s, i) =>
-            val w = displayWidth(s)
-            if w > ws(i) then ws(i) = w
-          }
-        )
-        ws.map(w => math.max(MinColumnWidth, math.min(MaxColumnWidth, w))).toList
-      val sb = new StringBuilder()
+      val tableRows   =
+        rows.map(row => prepareRow(OutputFormatter.projectRow(row, columnIndex, columns.length)))
+      val widths = columnWidths(columns, tableRows)
+      val sb     = new StringBuilder()
 
-      sb.append(drawTopBorder(columnWidths))
-      sb.append("\n")
-
-      sb.append(drawRow(columns.map(CellValue.sanitizeInline), columnWidths))
-      sb.append("\n")
-
-      sb.append(drawSeparator(columnWidths))
-      sb.append("\n")
-
-      fmtRows.foreach { vs =>
-        sb.append(drawRow(vs, columnWidths))
-        sb.append("\n")
-      }
-
-      sb.append(drawBottomBorder(columnWidths))
-      sb.append("\n")
-
-      sb.append(drawSummary(effectiveContent))
+      sb.append(style.border(drawTopBorder(widths))).append("\n")
+      sb.append(drawHeader(columns, widths, style)).append("\n")
+      sb.append(style.border(drawSeparator(widths))).append("\n")
+      tableRows.foreach(row => sb.append(drawDataRow(row, widths, style)).append("\n"))
+      sb.append(style.border(drawBottomBorder(widths))).append("\n")
+      sb.append(style.summary(drawSummary(effectiveContent)))
       sb.toString
 
   override def formatSchema(schema: ParquetSchema): String =
@@ -201,23 +207,24 @@ class TableFormatter extends OutputFormatter:
 
   end formatMetadata
 
-  private[formatters] def calculateColumnWidths(
+  // Takes a projected row (see OutputFormatter.projectRow), where a missing
+  // column is `null`; a table shows it like a null value.
+  private[formatters] def prepareRow(projected: Array[CellValue]): TableRow =
+    val values = projected.iterator.map(v => if v == null then CellValue.Null else v).toList
+    TableRow(values, values.map(formatValue))
+
+  private[formatters] def columnWidths(
       columns: List[String],
-      rows: List[Map[String, CellValue]]
+      rows: Iterable[TableRow]
   ): List[Int] =
-    val widths      = columns.map(c => displayWidth(CellValue.sanitizeInline(c))).toArray
-    val columnIndex = columns.iterator.zipWithIndex.toMap
+    val widths = columns.map(c => displayWidth(CellValue.sanitizeInline(c))).toArray
     rows.foreach { row =>
-      row.foreach { case (k, v) =>
-        columnIndex.get(k).foreach { i =>
-          val w = displayWidth(formatValue(v))
-          if w > widths(i) then widths(i) = w
-        }
+      row.texts.iterator.zipWithIndex.foreach { case (text, i) =>
+        val w = displayWidth(text)
+        if w > widths(i) then widths(i) = w
       }
     }
-    widths
-      .map(w => math.max(MinColumnWidth, math.min(MaxColumnWidth, w)))
-      .toList
+    widths.map(w => math.max(MinColumnWidth, math.min(MaxColumnWidth, w))).toList
 
   private[formatters] def drawTopBorder(widths: List[Int]): String =
     val segments = widths.map("─" * (_))
@@ -231,19 +238,42 @@ class TableFormatter extends OutputFormatter:
     val segments = widths.map("─" * (_))
     "├" + segments.mkString("┼") + "┤"
 
+  private[formatters] def drawHeader(
+      columns: List[String],
+      widths: List[Int],
+      style: TableStyle = TableStyle.Plain
+  ): String =
+    val cells = columns.zip(widths).map { case (column, width) =>
+      drawCell(CellValue.sanitizeInline(column), width, style.header)
+    }
+    joinCells(cells, style)
+
+  private[formatters] def drawDataRow(
+      row: TableRow,
+      widths: List[Int],
+      style: TableStyle = TableStyle.Plain
+  ): String =
+    val cells = row.texts.lazyZip(row.values).lazyZip(widths).map { (text, value, width) =>
+      drawCell(text, width, style.cell(_, value))
+    }
+    joinCells(cells, style)
+
+  private def drawRow(values: List[String], widths: List[Int]): String =
+    val cells = values.zip(widths).map { case (value, width) => drawCell(value, width, identity) }
+    joinCells(cells, TableStyle.Plain)
+
+  private def joinCells(cells: List[String], style: TableStyle): String =
+    val bar = style.border("│")
+    cells.mkString(bar, bar, bar)
+
   // Every table cell — data, column names, schema and metadata fields read
   // from the file footer — is drawn through here, so stripping terminal
   // control codes and escaping tab/LF/CR here keeps attacker-controlled text
-  // from reaching the terminal or breaking the row.
-  private[formatters] def drawRow(
-      values: List[String],
-      widths: List[Int]
-  ): String =
-    val paddedValues = values.zip(widths).map { case (value, width) =>
-      val truncated = truncate(CellValue.sanitizeCell(value), width)
-      padRight(truncated, width)
-    }
-    "│" + paddedValues.mkString("│") + "│"
+  // from reaching the terminal or breaking the row. Padding stays outside the
+  // decoration and is measured on the undecorated text.
+  private def drawCell(text: String, width: Int, decorate: String => String): String =
+    val shown = truncate(CellValue.sanitizeCell(text), width)
+    decorate(shown) + " " * (width - displayWidth(shown))
 
   // Cells show tab, LF and CR as escapes so a value can't split or overwrite
   // its row; the width is then measured on what is drawn.
@@ -269,9 +299,6 @@ class TableFormatter extends OutputFormatter:
           w += cpw
           i += Character.charCount(cp)
       sb.toString
-
-  private def padRight(str: String, width: Int): String =
-    str + " " * (width - displayWidth(str))
 
   private[formatters] def displayWidth(s: String): Int =
     var w = 0
