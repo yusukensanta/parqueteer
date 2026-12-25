@@ -58,7 +58,7 @@ private[fuzz] object ParquetMetadataFuzzing:
           case _                             => ()
       finally Files.deleteIfExists(file): Unit
 
-  /** The errors parqueteer and parquet-java raise on purpose for a broken file. */
+  /** An error raised on purpose for a broken file, or a defect that is already known. */
   private[fuzz] def isRejection(e: Throwable): Boolean = e match
     case _: IOException | _: ParquetRuntimeException | _: InvalidParquetMetadataException |
         _: IllegalArgumentException =>
