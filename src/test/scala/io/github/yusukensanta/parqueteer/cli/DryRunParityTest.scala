@@ -334,6 +334,29 @@ class DryRunParityTest extends CliTestSupport with TableDrivenPropertyChecks:
       }
     }
 
+  "Every run" should "refuse an existing output in a read-only directory with OutputExists" in
+    withDir { dir =>
+      for name <- List("in1", "in2") do
+        createInput(dir.resolve(s"$name.csv"), Input.Good)
+        createInput(dir.resolve(s"$name.parquet"), Input.Good)
+      val readOnly = Files.createDirectory(dir.resolve("read-only"))
+      val _        = Files.writeString(readOnly.resolve("out.parquet"), "theirs")
+      val _        = Files.writeString(readOnly.resolve("out.csv"), "theirs")
+      readOnly.toFile.setWritable(false)
+      try
+        assume(!Files.isWritable(readOnly), "needs a user that file permissions apply to")
+        for input <- List("in1.csv", "in*.csv", "in1.parquet", "in*.parquet") do
+          withClue(s"$input: ")(convert(dir, input, "read-only/out.parquet") shouldBe 8)
+        for input <- List("in1.parquet", "in*.parquet") do
+          withClue(s"$input: ")(convert(dir, input, "read-only/out.csv") shouldBe 8)
+        for input <- List("in1.csv", "in*.csv") do
+          withClue(s"$input: ")(
+            write(dir, input, "read-only/out.parquet", InputFormat.Csv) shouldBe 8
+          )
+        merge(dir, "read-only/out.parquet", "in1.parquet", "in2.parquet") shouldBe 8
+      finally readOnly.toFile.setWritable(true)
+    }
+
   "A dry run" should "not create the output's missing parent directories" in withDir { dir =>
     createInput(dir.resolve("in.csv"), Input.Good)
     convert(dir, "in.csv", "new/dir/out.parquet") shouldBe 0
