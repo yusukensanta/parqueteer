@@ -30,6 +30,9 @@ private[cli] object CliSpec:
   ):
     def takesValue: Boolean = valueName.isDefined
 
+    /** Whether `arg` is this option on its own, so that a value would be the next argument. */
+    def matches(arg: String): Boolean = arg == s"--$long" || short.exists(s => arg == s"-$s")
+
     /** Help/completion summary: the description up to its first clause break. */
     def summary: String = CliSpec.summarize(text)
 
@@ -89,6 +92,14 @@ private[cli] object CliSpec:
     }
 
   def command(path: String): Option[CmdSpec] = commands.find(_.path == path)
+
+  /** The options that can follow `cmd`, its own and its parents' first; the global ones without it. */
+  def optionsInScope(cmd: Option[CmdSpec]): List[OptSpec] =
+    val own = cmd.toList.flatMap { c =>
+      val names = c.path.split(' ').toList
+      names.indices.toList.flatMap(i => command(names.take(names.size - i).mkString(" ")))
+    }
+    own.flatMap(_.options) ++ globalOptions
 
   /** Direct subcommands of `path` (e.g. "schema" → "schema diff"). */
   def subcommands(path: String): List[CmdSpec] =

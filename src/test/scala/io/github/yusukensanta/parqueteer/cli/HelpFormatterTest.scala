@@ -119,6 +119,16 @@ class HelpFormatterTest extends AnyFlatSpec with Matchers:
     h should include("config")
   }
 
+  it should "list every command once, with the parser's description" in {
+    // Wrapped descriptions are joined back into one line.
+    val h = HelpFormatter.topLevelHelp().replaceAll("\\n {19}", " ")
+    CliSpec.commands.foreach { c =>
+      withClue(c.path)(
+        h.linesIterator.count(_ == s"  ${c.path.padTo(17, ' ')}${c.text}") shouldBe 1
+      )
+    }
+  }
+
   it should "include global options" in {
     val h = HelpFormatter.topLevelHelp()
     h should include("--verbose")

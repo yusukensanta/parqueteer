@@ -69,13 +69,7 @@ object CliApp:
       case Some(config) =>
         val exitCode = run(config)
         System.exit(exitCode)
-      case None =>
-        val exitCode =
-          if args.contains("--help") || args.contains("-h") then 0 else 2
-        System.exit(exitCode)
-
-  private[cli] def shouldShowVersion(args: Array[String]): Boolean =
-    args.contains("--version") || args.contains("-V")
+      case None => System.exit(2)
 
   private def showVersion(): Unit =
     import io.github.yusukensanta.parqueteer.BuildInfo
@@ -85,37 +79,46 @@ object CliApp:
     println(s"parqueteer ${BuildInfo.version}")
     println(s"Scala ${BuildInfo.scalaVersion} · Java $javaVersion$vendorSuffix")
 
-  private[cli] val knownCommands = Set(
-    "read",
-    "info",
-    "write",
-    "validate",
-    "convert",
-    "merge",
-    "schema",
-    "schema diff",
-    "stats",
-    "metadata",
-    "count",
-    "config",
-    "completions"
+  /** What a command line asks for before it is parsed: its command, and --help or --version. */
+  private case class Request(
+      command: Option[CliSpec.CmdSpec] = None,
+      help: Boolean = false,
+      version: Boolean = false
   )
 
-  private def commandMatches(cmd: String, args: Array[String]): Boolean =
-    cmd.split(' ').forall(args.contains)
+  // The command is named by the leading non-option arguments, so a file called
+  // "count" is not one. An option's value is skipped, and "--" ends the options,
+  // as in scopt; anything unknown is left for the parser to report.
+  private def requestOf(args: Array[String]): Request =
+    @scala.annotation.tailrec
+    def scan(rest: List[String], request: Request, inCommand: Boolean): Request =
+      rest match
+        case Nil | "--" :: _                                      => request
+        case arg :: tail if arg.startsWith("-") && arg.length > 1 =>
+          val option = CliSpec.optionsInScope(request.command).find(_.matches(arg))
+          scan(
+            if option.exists(_.takesValue) then tail.drop(1) else tail,
+            request.copy(
+              help = request.help || option.exists(_.long == "help"),
+              version = request.version || option.exists(_.long == "version")
+            ),
+            inCommand
+          )
+        case arg :: tail =>
+          val path    = request.command.fold(arg)(c => s"${c.path} $arg")
+          val command = if inCommand then CliSpec.command(path) else None
+          scan(tail, request.copy(command = command.orElse(request.command)), command.isDefined)
+    scan(args.toList, Request(), inCommand = true)
+
+  private[cli] def shouldShowVersion(args: Array[String]): Boolean = requestOf(args).version
 
   private[cli] def shouldShowTopLevelHelp(args: Array[String]): Boolean =
-    val hasHelp    = args.contains("--help") || args.contains("-h")
-    val hasCommand = knownCommands.exists(commandMatches(_, args))
-    hasHelp && !hasCommand
+    val request = requestOf(args)
+    request.help && request.command.isEmpty
 
   private[cli] def detectSubcommandHelp(args: Array[String]): Option[String] =
-    val hasHelp = args.contains("--help") || args.contains("-h")
-    if !hasHelp then None
-    else
-      knownCommands
-        .filter(commandMatches(_, args))
-        .maxByOption(_.length)
+    val request = requestOf(args)
+    request.command.filter(_ => request.help).map(_.path)
 
   private[cli] def run(config: ArgumentParser.Config): Int =
     config.command match
