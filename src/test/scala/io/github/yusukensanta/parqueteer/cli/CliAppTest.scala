@@ -1,9 +1,19 @@
 package io.github.yusukensanta.parqueteer.cli
 
-import io.github.yusukensanta.parqueteer.config.{AppConfig, CloudConfig, OutputConfig, S3Config}
+import io.circe.Json
+import io.circe.syntax.*
+import io.github.yusukensanta.parqueteer.config.{
+  AppConfig,
+  CloudConfig,
+  ConfigurationManager,
+  OutputConfig,
+  S3Config
+}
 import io.github.yusukensanta.parqueteer.core.models.GlobalOptions
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import java.io.{ByteArrayOutputStream, PrintStream}
+import java.nio.file.Files
 
 class CliAppTest extends AnyFlatSpec with Matchers:
 
@@ -156,5 +166,71 @@ class CliAppTest extends AnyFlatSpec with Matchers:
     val cmd    = InfoCommand(filePath = "test.parquet")
     val appCfg = AppConfig(output = OutputConfig(maxRows = Some(100)))
     CliApp.applyAppConfigToCommand(cmd, appCfg) shouldBe cmd
+  }
+
+  // One AppConfig per setting, with only that setting changed from its default.
+  private def singleChanges: List[(String, AppConfig)] =
+    def changed(value: Json): List[Json] =
+      value.fold(
+        List(Json.fromString("x"), Json.fromInt(7)), // an unset Option of unknown type
+        b => List(Json.fromBoolean(!b)),
+        n => List(Json.fromInt(n.toInt.get + 1)),
+        s => List(Json.fromString(s + "x")),
+        _ => Nil,
+        _ => Nil
+      )
+    AppConfig.settings(AppConfig()).map { case (key, value) =>
+      val config = changed(value).iterator
+        .map(v => key.split('.').foldRight(v)((name, inner) => Json.obj(name -> inner)))
+        .flatMap(_.as[AppConfig].toOption)
+        .find(_.asJson != AppConfig().asJson)
+      key -> config.getOrElse(fail(s"could not change $key"))
+    }
+
+  "ConfigurationManager.AppliedSettings" should "list exactly the settings CliApp applies" in {
+    def effect(config: AppConfig) = (
+      CliApp.applyAppConfig(GlobalOptions(), config),
+      CliApp.applyAppConfigToCommand(ReadCommand(filePath = "in.parquet"), config),
+      CliApp.applyAppConfigToCommand(
+        ConvertCommand(inputPath = "in.csv", outputPath = "out.parquet"),
+        config
+      )
+    )
+    val applied = singleChanges.collect {
+      case (key, config) if effect(config) != effect(AppConfig()) => key
+    }
+    applied.toSet shouldBe ConfigurationManager.AppliedSettings
+  }
+
+  private def runWithBrokenConfig(validate: Boolean): (Int, String) =
+    val file = Files.createTempFile("parqueteer_config_", ".yaml")
+    file.toFile.deleteOnExit()
+    Files.writeString(file, "output: [unclosed")
+    val err     = new ByteArrayOutputStream()
+    val prevErr = System.err
+    System.setErr(new PrintStream(err, true))
+    try
+      val code = Console.withOut(new ByteArrayOutputStream()) {
+        CliApp.run(
+          ArgumentParser.Config(
+            command = Some(ConfigCommand(validate = validate)),
+            globalOptions = GlobalOptions(configPath = Some(file.toString))
+          )
+        )
+      }
+      (code, err.toString)
+    finally System.setErr(prevErr)
+
+  "run" should "report a broken config file once for config --validate" in {
+    val (code, err) = runWithBrokenConfig(validate = true)
+    code shouldBe 1
+    err should startWith("Config error: Invalid YAML syntax")
+    err should not include "could not load config"
+  }
+
+  it should "still warn about a broken config file for other commands" in {
+    val (code, err) = runWithBrokenConfig(validate = false)
+    code shouldBe 0
+    err should include("could not load config")
   }
 end CliAppTest
