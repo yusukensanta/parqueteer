@@ -488,6 +488,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     }
     val messages = List(
       ParquetRecordDecoder.undecodableMessage(name),
+      ParquetRecordDecoder.repeatedMessage(name, 3),
       ParquetRecordDecoder.groupLayoutMessage(name, s"bad group $hostile"),
       ParquetRecordDecoder.groupLayoutMessage(name, null)
     )

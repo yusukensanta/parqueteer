@@ -228,7 +228,7 @@ private[repositories] object ParquetSchemaBuilder:
   // Physical Parquet type to declare for a DECIMAL column of the given
   // precision, and (for FIXED_LEN_BYTE_ARRAY only) the byte length to declare
   // alongside it. BINARY is valid by the spec and parqueteer reads it, but
-  // some readers (parquet4s, and so parqueteer through 0.9.7) do not, so it is
+  // some readers (parquet4s, and so parqueteer through 0.10.209) do not, so it is
   // never written.
   private[repositories] def decimalPhysicalType(
       precision: Int

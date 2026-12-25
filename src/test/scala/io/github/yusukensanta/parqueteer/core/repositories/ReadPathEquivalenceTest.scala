@@ -339,4 +339,30 @@ class ReadPathEquivalenceTest extends AnyFlatSpec with Matchers with ScalaCheckP
       checkAllPaths(_, ReadConfig(), rows.map(_._2))
     )
   }
+
+  // Hadoop's convention hides files whose name starts with `_` or `.` when it lists a directory;
+  // a file that was named, or matched by a glob, is read.
+  it should "read files whose name starts with an underscore or a dot, by name and by glob" in {
+    val dir = Files.createTempDirectory("parqueteer_hidden_")
+    try
+      val service = io.github.yusukensanta.parqueteer.core.services.ParquetService(repo)
+      val names   = List("_x.parquet", ".x.parquet", "x.parquet")
+      names.zipWithIndex.foreach { (name, i) =>
+        val file = ParquetFile(LocalPath(dir.resolve(name).toString))
+        val row  = List("id" -> CellValue.I64(i.toLong))
+        repo.writeContent(file.location, List(row.toMap), None).get
+        withClue(s"$name: ") {
+          checkAllPaths(file, ReadConfig(), List(row))
+          val copy = dir.resolve(s"copy$i.out").toString
+          service.convertParquetFile(file.location.path, copy, ConversionConfig()) shouldBe Right(
+            1L
+          )
+        }
+      }
+      val matched = repo.globStatus(LocalPath(dir.resolve("*.parquet").toString)).get
+      matched.map(l => new java.io.File(l.path).getName).toSet shouldBe names.toSet
+    finally
+      Using.resource(Files.list(dir))(_.forEach(Files.delete(_)))
+      Files.delete(dir)
+  }
 end ReadPathEquivalenceTest

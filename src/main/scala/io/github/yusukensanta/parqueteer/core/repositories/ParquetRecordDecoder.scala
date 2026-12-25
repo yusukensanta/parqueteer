@@ -69,6 +69,11 @@ private[repositories] object ParquetRecordDecoder:
     s"Column '${CellValue.sanitizeInline(name)}' is a nested group type parqueteer can't decode " +
       "(a MAP, or a non-standard LIST layout) — emitting Null."
 
+  // As undecodableMessage.
+  private[repositories] def repeatedMessage(name: String, count: Int): String =
+    s"Column '${CellValue.sanitizeInline(name)}' has $count repeated values — only the first is " +
+      "returned. Repeated primitive fields are not yet fully supported."
+
   // As undecodableMessage; the cause can quote footer strings too.
   private[repositories] def groupLayoutMessage(name: String, cause: String): String =
     s"Column '${CellValue.sanitizeInline(name)}' has a group layout parqueteer can't decode — " +
@@ -283,10 +288,7 @@ private[repositories] object ParquetRecordDecoder:
         if repCount == 0 then CellValue.Null
         else if fieldType.isPrimitive then
           if repCount > 1 && warnedVariants.add(s"repeated:$name") then
-            logger.warn(
-              s"Column '$name' has $repCount repeated values — only the first is returned. " +
-                "Repeated primitive fields are not yet fully supported."
-            )
+            logger.warn(repeatedMessage(name, repCount))
           decodePrimitiveAt(group, i, 0, fieldType.asPrimitiveType)
         else
           try decodeGroupField(group, i, 0, fieldType)
