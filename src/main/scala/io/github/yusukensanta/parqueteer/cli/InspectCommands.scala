@@ -57,10 +57,8 @@ private[cli] object InspectCommands:
       service.getFileInfo(path).map(file => (formatInfoText(file, format, verbose), 0))
     }
 
-  // Shared by executeValidate/executeValidateMulti's --verbose schema
-  // summary. Returns "" when there's no schema to show (missing file info,
-  // or the file legitimately has none) so callers can decide how to attach
-  // it (println vs string concatenation) without duplicating the lookup.
+  // validate's --verbose schema summary. Returns "" when there's no schema to
+  // show (missing file info, or the file legitimately has none).
   private[cli] def formatValidateVerboseSchema(service: ParquetService, path: String): String =
     service.getFileInfo(path) match
       case Right(file) =>
@@ -71,98 +69,130 @@ private[cli] object InspectCommands:
         }
       case Left(_) => ""
 
+  /** One line (or block) of a file's validate report. */
+  private enum ValidateCheck(val exitCode: Int):
+    /** A success line; `--quiet` hides it. */
+    case Passed(text: String) extends ValidateCheck(0)
+
+    /** A failed check; always printed, on stdout. */
+    case Failed(text: String, code: Int) extends ValidateCheck(code)
+
+    /** A check that could not run; always reported, on stderr. */
+    case NotRun(prefix: String, error: ParqueteerError) extends ValidateCheck(error.exitCode)
+
+  import ValidateCheck.*
+
+  /**
+   * Validates one file, for single-file and multi-file `validate` alike.
+   * Every requested check runs so one report shows all failures; only a file
+   * that is itself invalid skips the rest. Left when the file could not be
+   * validated at all.
+   */
+  private def validateOne(
+      service: ParquetService,
+      path: String,
+      cmd: ValidateCommand
+  ): Either[ParqueteerError, List[ValidateCheck]] =
+    service.validateFile(path, cmd.deep).map { result =>
+      if result.isValid then
+        val summary = if cmd.verbose then formatValidateVerboseSchema(service, path) else ""
+        Passed(s"✓ File $path is valid") ::
+          Option.when(summary.nonEmpty)(Passed(summary)).toList :::
+          cmd.expectSchema.map(checkContract(service, path, _)).toList :::
+          checkAsserts(service, path, cmd.asserts)
+      else
+        List(
+          Failed(
+            (s"✗ File $path has issues:" :: result.issues.map(i => s"  - $i")).mkString("\n"),
+            1
+          )
+        )
+    }
+
+  private def checkContract(
+      service: ParquetService,
+      path: String,
+      contract: String
+  ): ValidateCheck =
+    service.checkSchemaContract(path, contract) match
+      case Left(error) => NotRun("Failed to check schema contract", error)
+      case Right(diff) =>
+        val text = formatContractResult(path, contract, diff)
+        if diff.identical then Passed(text)
+        else
+          Failed(text, ParqueteerError.SchemaMismatch(path, s"does not match $contract").exitCode)
+
+  private def checkAsserts(
+      service: ParquetService,
+      path: String,
+      asserts: List[StatsAssertion]
+  ): List[ValidateCheck] =
+    if asserts.isEmpty then Nil
+    else
+      service.getStats(path) match
+        case Left(error)  => List(NotRun("Failed to read statistics", error))
+        case Right(stats) =>
+          asserts.map { a =>
+            val result = StatsAssertion.evaluate(a, stats)
+            val text   = formatAssertResults(List(result))
+            if result.ok then Passed(text) else Failed(text, 1)
+          }
+
+  // The first failure in report order is the most specific one: the contract
+  // comes before the assertions.
+  private def validateExitCode(checks: List[ValidateCheck]): Int =
+    checks.map(_.exitCode).find(_ != 0).getOrElse(0)
+
+  private def printChecks(checks: List[ValidateCheck], quiet: Boolean)(
+      printNotRun: NotRun => Unit
+  ): Unit =
+    checks.foreach {
+      case Passed(text)    => if !quiet then println(text)
+      case Failed(text, _) => println(text)
+      case notRun: NotRun  => printNotRun(notRun)
+    }
+
   private[cli] def executeValidate(
       service: ParquetService,
       cmd: ValidateCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{filePath, verbose, deep}
-    service.validateFile(filePath, deep) match
-      case Right(result) =>
-        if result.isValid then
-          if !globalOptions.quiet then println(s"✓ File $filePath is valid")
-          if verbose then
-            val summary = formatValidateVerboseSchema(service, filePath)
-            if summary.nonEmpty then println(summary)
-          // Run every requested check so one report shows all failures;
-          // the exit code reports the most specific one (contract before
-          // assertions, matching the order they are printed).
-          val contractCode = cmd.expectSchema.fold(0)(contract =>
-            service.checkSchemaContract(filePath, contract) match
-              case Left(error) =>
-                reportError("Failed to check schema contract", globalOptions)(error)
-              case Right(diff) =>
-                println(formatContractResult(filePath, contract, diff))
-                if diff.identical then 0
-                else ParqueteerError.SchemaMismatch(filePath, s"does not match $contract").exitCode
-          )
-          val assertCode =
-            if cmd.asserts.isEmpty then 0
-            else
-              service.getStats(filePath) match
-                case Left(error)  => reportError("Failed to read statistics", globalOptions)(error)
-                case Right(stats) =>
-                  val results = cmd.asserts.map(StatsAssertion.evaluate(_, stats))
-                  println(formatAssertResults(results))
-                  if results.forall(_.ok) then 0 else 1
-          if contractCode != 0 then contractCode else assertCode
-        else
-          println(s"✗ File $filePath has issues:")
-          result.issues.foreach(issue => println(s"  - $issue"))
-          1
-      case Left(error) =>
-        reportError("Failed to validate file", globalOptions)(error)
-    end match
+    validateOne(service, cmd.filePath, cmd) match
+      case Left(error)   => reportError("Failed to validate file", globalOptions)(error)
+      case Right(checks) =>
+        printChecks(checks, globalOptions.quiet) { notRun =>
+          val _ = reportError(notRun.prefix, globalOptions)(notRun.error)
+        }
+        validateExitCode(checks)
 
-  end executeValidate
-
+  /**
+   * One `==> path <==` block per file, laid out like `runMultiFileReport`'s
+   * table mode. Under `-q` only files with a failed check get a block.
+   */
   private[cli] def executeValidateMulti(
       service: ParquetService,
       paths: List[String],
       cmd: ValidateCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{verbose, deep}
-    runMultiFileReport(paths, OutputFormat.Table, globalOptions) { path =>
-      service.validateFile(path, deep).flatMap { result =>
-        if result.isValid then
-          val summary    = if verbose then formatValidateVerboseSchema(service, path) else ""
-          val verboseOut = if summary.nonEmpty then "\n" + summary else ""
-          val validText  = s"✓ File $path is valid" + verboseOut
-          for
-            contract <- cmd.expectSchema.fold(Right(None))(contract =>
-              service
-                .checkSchemaContract(path, contract)
-                .map { diff =>
-                  val code =
-                    if diff.identical then 0
-                    else ParqueteerError.SchemaMismatch(path, s"does not match $contract").exitCode
-                  Some((formatContractResult(path, contract, diff), code))
-                }
-            )
-            asserted <-
-              if cmd.asserts.isEmpty then Right(None)
-              else
-                service.getStats(path).map { stats =>
-                  val results = cmd.asserts.map(StatsAssertion.evaluate(_, stats))
-                  Some((formatAssertResults(results), if results.forall(_.ok) then 0 else 1))
-                }
-          yield
-            // Contract before assertions, as in executeValidate.
-            val checks = List(contract, asserted).flatten
-            (
-              (validText :: checks.map(_._1)).mkString("\n"),
-              checks.map(_._2).find(_ != 0).getOrElse(0)
-            )
-        else
-          Right(
-            (
-              (s"✗ File $path has issues:" :: result.issues.map(i => s"  - $i")).mkString("\n"),
-              1
-            )
-          )
-      }
+    val quiet   = globalOptions.quiet
+    val results =
+      fetchBounded(paths, globalOptions.fileParallelism)(path => validateOne(service, path, cmd))
+    results.foldLeft(false) { case (printedAny, (path, result)) =>
+      val hasFailure = result.exists(_.exists {
+        case _: Failed => true
+        case _         => false
+      })
+      val show = !quiet || hasFailure
+      if show then
+        if printedAny then println()
+        println(s"==> $path <==")
+      result match
+        case Left(error)   => printError(path, error)
+        case Right(checks) => printChecks(checks, quiet)(notRun => printError(path, notRun.error))
+      printedAny || show
     }
+    exitCodeOf(results.map(_._2.fold(_.exitCode, validateExitCode)))
 
   end executeValidateMulti
 

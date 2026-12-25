@@ -415,6 +415,122 @@ class InspectCommandsTest extends CliTestSupport:
     ) shouldBe 0
   }
 
+  // ── validate: single-file and multi-file behave the same ─────────────────
+
+  private val mismatchedContract =
+    """{"columns": [{"name": "id", "dataType": "STRING", "optional": false}]}"""
+
+  // Each case runs through both entry points: (label, run).
+  private val validatePaths: List[(String, (ValidateCommand, GlobalOptions) => Int)] = List(
+    "executeValidate" -> ((cmd, opts) => InspectCommands.executeValidate(newService(), cmd, opts)),
+    "executeValidateMulti" -> ((cmd, opts) =>
+      InspectCommands.executeValidateMulti(
+        newService(),
+        List("/tmp/a.parquet", "/tmp/b.parquet"),
+        cmd,
+        opts
+      )
+    )
+  )
+
+  validatePaths.foreach { case (label, run) =>
+    s"$label (shared checks)" should "still run the asserts when the contract cannot be read" in {
+      val ((code, out), err) = captureStderr {
+        captureStdout {
+          run(
+            ValidateCommand(
+              "/tmp/a.parquet",
+              expectSchema = Some("/nonexistent/contract.json"),
+              asserts = asserts("rows > 5", "rows > 0")
+            ),
+            defaultOpts
+          )
+        }
+      }
+      code shouldBe 3
+      err should include("/nonexistent/contract.json")
+      out should include("✓ File /tmp/a.parquet is valid")
+      out should include("✗ assert rows > 5 (actual 1)")
+      out should include("✓ assert rows > 0 (actual 1)")
+    }
+
+    it should "print nothing under --quiet when every check passes" in {
+      val ((code, out), err) = captureStderr {
+        captureStdout {
+          run(
+            ValidateCommand(
+              "/tmp/a.parquet",
+              verbose = true,
+              expectSchema = Some(contractFile(matchingContract)),
+              asserts = asserts("rows > 0")
+            ),
+            quietOpts
+          )
+        }
+      }
+      code shouldBe 0
+      out shouldBe ""
+      err shouldBe ""
+    }
+
+    it should "print only the failures under --quiet" in {
+      val (code, out) = captureStdout {
+        run(
+          ValidateCommand(
+            "/tmp/a.parquet",
+            verbose = true,
+            expectSchema = Some(contractFile(mismatchedContract)),
+            asserts = asserts("rows > 5", "rows > 0")
+          ),
+          quietOpts
+        )
+      }
+      code shouldBe 4
+      out should include("✗ Schema of /tmp/a.parquet does not match")
+      out should include("✗ assert rows > 5 (actual 1)")
+      out should not include "✓"
+      out should not include "Total rows"
+    }
+
+    it should "report a check that cannot run on stderr under --quiet" in {
+      val ((code, out), err) = captureStderr {
+        captureStdout {
+          run(
+            ValidateCommand("/tmp/a.parquet", expectSchema = Some("/nonexistent/contract.json")),
+            quietOpts
+          )
+        }
+      }
+      code shouldBe 3
+      out shouldBe ""
+      err should include("/nonexistent/contract.json")
+    }
+  }
+
+  "executeValidateMulti" should "keep a contract mismatch when the statistics cannot be read" in {
+    val repo = new FakeParquetRepository(
+      statsResult = scala.util.Failure(new java.io.IOException("stats unreadable"))
+    )
+    val ((code, out), err) = captureStderr {
+      captureStdout {
+        InspectCommands.executeValidateMulti(
+          newService(repo),
+          List("/tmp/a.parquet", "/tmp/b.parquet"),
+          ValidateCommand(
+            "/tmp/*.parquet",
+            expectSchema = Some(contractFile(mismatchedContract)),
+            asserts = asserts("rows > 0")
+          ),
+          defaultOpts
+        )
+      }
+    }
+    code shouldBe 4
+    out should include("✗ Schema of /tmp/b.parquet does not match")
+    err should include("Error: /tmp/a.parquet:")
+    err should include("stats unreadable")
+  }
+
   "formatAssertResults" should "strip terminal control codes from footer statistics and the source" in {
     import io.github.yusukensanta.parqueteer.core.services.StatsAssertion
     val evil  = "Z\u001b]0;pwned\u0007\u001b[2J\r\nok"

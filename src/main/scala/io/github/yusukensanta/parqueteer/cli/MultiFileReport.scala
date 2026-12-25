@@ -21,8 +21,7 @@ private[cli] object MultiFileReport:
    *
    * Per-file errors (a Left) always go to stderr with their path, with or
    * without `-q`, like the single-file commands. Under `-q` stdout carries
-   * only the table blocks of files that failed their check (non-zero code),
-   * as single-file `validate` prints its failures under `-q`.
+   * only the table blocks of files that failed their check (non-zero code).
    *
    * Exit code: see [[exitCodeOf]].
    */
@@ -77,7 +76,7 @@ private[cli] object MultiFileReport:
 
   end runMultiFileReport
 
-  private def printError(path: String, error: ParqueteerError): Unit =
+  private[cli] def printError(path: String, error: ParqueteerError): Unit =
     System.err.println(CredentialRedactor.redact(s"Error: $path: ${error.userMessage}"))
 
   /**
@@ -102,12 +101,12 @@ private[cli] object MultiFileReport:
    * path throwing (rather than returning Left) doesn't take the others
    * down with it.
    */
-  private[cli] def fetchBounded(
+  private[cli] def fetchBounded[A](
       paths: List[String],
       parallelism: Int
   )(
-      renderOne: String => Either[ParqueteerError, (String, Int)]
-  ): List[(String, Either[ParqueteerError, (String, Int)])] =
+      renderOne: String => Either[ParqueteerError, A]
+  ): List[(String, Either[ParqueteerError, A])] =
     if paths.size <= 1 || parallelism <= 1 then paths.map(p => p -> renderOne(p))
     else
       val pool = Executors.newFixedThreadPool(
