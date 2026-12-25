@@ -53,7 +53,6 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
          |    bufferSize: "64MB"
          |    chunkSize: "32MB"
          |  azure:
-         |    authMethod: "managed_identity"
          |    bufferSize: "64MB"
          |output:
          |  defaultFormat: "table"
@@ -97,7 +96,6 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
          |    bufferSize: "64MB"
          |    chunkSize: "32MB"
          |  azure:
-         |    authMethod: "managed_identity"
          |    bufferSize: "64MB"
          |output:
          |  defaultFormat: "table"
@@ -140,7 +138,6 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
          |    bufferSize: "64MB"
          |    chunkSize: "32MB"
          |  azure:
-         |    authMethod: "managed_identity"
          |    bufferSize: "64MB"
          |output:
          |  defaultFormat: "table"
@@ -349,5 +346,51 @@ class ConfigurationManagerTest extends AnyFlatSpec with Matchers:
         Nil
       )
     finally deleteRecursively(tempDir)
+  }
+
+  private def validateYaml(yaml: String): List[String] =
+    val tempDir    = newTempDir()
+    val configFile = tempDir.resolve("config.yaml")
+    Files.writeString(configFile, yaml)
+    try new ConfigurationManager().validate(Some(configFile.toString)).get
+    finally deleteRecursively(tempDir)
+
+  "ConfigurationManager.validate warnings" should "report unknown keys at every level" in {
+    val yaml =
+      """|output: {max_row: 10, max_rows: 5}
+         |cloud:
+         |  s3: {regoin: "us-east-1"}
+         |  aws: {profile: "x"}
+         |extra: 1
+         |""".stripMargin
+    validateYaml(yaml) shouldBe List(
+      "unknown key 'output.max_row' is ignored",
+      "unknown key 'cloud.s3.regoin' is ignored",
+      "unknown key 'cloud.aws' is ignored",
+      "unknown key 'extra' is ignored"
+    )
+    loadYaml(yaml).get.output.maxRows shouldBe Some(5L)
+  }
+
+  it should "report unapplied settings that differ from their default" in {
+    validateYaml(
+      """|output: {precision: 3, show_nulls: true, max_rows: 5}
+         |cloud: {gcs: {projectId: "p"}, s3: {profile: "dev"}}
+         |logging: {level: "DEBUG"}
+         |""".stripMargin
+    ) shouldBe List(
+      "cloud.gcs.project_id: 'p' is not applied",
+      "output.precision: 3 is not applied",
+      "logging.level: 'DEBUG' is not applied"
+    )
+  }
+
+  it should "strip control characters from keys and values" in {
+    validateYaml(
+      "\"evil\\e[31m\\nkey\": 1\nlogging: {level: \"a\\e[2J\\rb\"}\n"
+    ) shouldBe List(
+      "unknown key 'evil[31m key' is ignored",
+      "logging.level: 'a[2J b' is not applied"
+    )
   }
 end ConfigurationManagerTest
