@@ -9,7 +9,9 @@ import org.scalatest.matchers.should.Matchers
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException}
 import java.lang.reflect.Modifier
 import java.nio.file.{Files, Path}
+import java.util.concurrent.CountDownLatch
 import java.util.zip.ZipInputStream
+import scala.concurrent.duration.*
 import scala.util.Using
 
 /**
@@ -27,6 +29,9 @@ class FuzzTargetsTest extends AnyFlatSpec with Matchers:
     "io.github.yusukensanta.parqueteer.fuzz.ParquetFileFuzzer",
     "io.github.yusukensanta.parqueteer.fuzz.ParquetFooterFuzzer"
   )
+
+  // As Jazzer does before the first input: loading the classes does not count as slow input.
+  ParquetFileFuzzer.fuzzerInitialize()
 
   private val inputs: List[Array[Byte]] = List(
     "",
@@ -153,10 +158,34 @@ class FuzzTargetsTest extends AnyFlatSpec with Matchers:
     import ParquetMetadataFuzzing.isRejection
     isRejection(new IOException("broken")) shouldBe true
     isRejection(new InvalidSchemaException("broken")) shouldBe true
-    isRejection(new IllegalArgumentException("broken")) shouldBe true
+    isRejection(new NumberFormatException("ours")) shouldBe false
     isRejection(new NullPointerException("ours")) shouldBe false
     isRejection(new IndexOutOfBoundsException("ours")) shouldBe false
     isRejection(new StackOverflowError()) shouldBe false
     isRejection(new OutOfMemoryError()) shouldBe false
+  }
+
+  it should "exclude parquet-java's parser errors, but not parqueteer code called by it" in {
+    val parser = new StackTraceElement(classOf[Util].getName, "read", "Util.java", 1)
+    val ours   = new StackTraceElement(getClass.getName, "callback", "Ours.scala", 1)
+    def thrownAt(frames: StackTraceElement*) =
+      val e = new NullPointerException()
+      e.setStackTrace(frames.toArray)
+      ParquetMetadataFuzzing.isRejection(e)
+    thrownAt(parser, ours) shouldBe true
+    thrownAt(ours, parser, ours) shouldBe false
+  }
+
+  "TimeLimit" should "fail an input that does not return, with the stack it is stuck in" in {
+    val release = new CountDownLatch(1)
+    try
+      val e = intercept[TimeLimit.Exceeded](TimeLimit.run(100.millis)(release.await()))
+      e.getStackTrace.map(_.getMethodName) should contain("await")
+    finally release.countDown()
+  }
+
+  it should "rethrow what the input throws and return otherwise" in {
+    intercept[StackOverflowError](TimeLimit.run(1.minute)(throw new StackOverflowError()))
+    TimeLimit.run(1.minute)(())
   }
 end FuzzTargetsTest

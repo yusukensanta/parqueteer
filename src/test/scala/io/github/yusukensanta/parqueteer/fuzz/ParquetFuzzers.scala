@@ -8,7 +8,9 @@ import org.apache.parquet.format.converter.ParquetMetadataConverter
 import shaded.parquet.org.apache.thrift.protocol.{TCompactProtocol, TList, TProtocolUtil}
 import shaded.parquet.org.apache.thrift.transport.TIOStreamTransport
 import java.io.{ByteArrayInputStream, IOException}
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
+import java.util.concurrent.{ExecutionException, FutureTask, TimeUnit, TimeoutException}
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Try}
 
@@ -45,24 +47,30 @@ private[fuzz] object ParquetMetadataFuzzing:
    * instrumenting them can exceed.
    */
   def warmUp(): Unit =
-    ParquetSamples.files.foreach((_, parquet) => readMetadata(parquet))
+    ParquetSamples.files.foreach((_, parquet) => withFile(parquet)(read))
 
   def readMetadata(parquet: Array[Byte]): Unit =
     if !OversizedLists.in(parquet) then
-      val file = Files.createTempFile("parqueteer_fuzz_", ".parquet")
-      try
-        Files.write(file, parquet)
-        // The Try lets OutOfMemoryError and StackOverflowError through.
-        repository.readDetailedMetadata(ParquetFile(LocalPath(file.toString)), options) match
-          case Failure(e) if !isRejection(e) => throw e
-          case _                             => ()
-      finally Files.deleteIfExists(file): Unit
+      withFile(parquet)(file => TimeLimit.run(InputTimeLimit)(read(file)))
+
+  private val InputTimeLimit = 10.seconds
+
+  private def withFile(parquet: Array[Byte])(body: Path => Unit): Unit =
+    val file = Files.createTempFile("parqueteer_fuzz_", ".parquet")
+    try
+      Files.write(file, parquet)
+      body(file)
+    finally Files.deleteIfExists(file): Unit
+
+  private def read(file: Path): Unit =
+    // The Try lets OutOfMemoryError and StackOverflowError through.
+    repository.readDetailedMetadata(ParquetFile(LocalPath(file.toString)), options) match
+      case Failure(e) if !isRejection(e) => throw e
+      case _                             => ()
 
   /** An error raised on purpose for a broken file, or a defect that is already known. */
   private[fuzz] def isRejection(e: Throwable): Boolean = e match
-    case _: IOException | _: ParquetRuntimeException | _: InvalidParquetMetadataException |
-        _: IllegalArgumentException =>
-      true
+    case _: IOException | _: ParquetRuntimeException | _: InvalidParquetMetadataException => true
     case e: RuntimeException => isKnownDefect(e)
     case _                   => false
 
@@ -71,8 +79,9 @@ private[fuzz] object ParquetMetadataFuzzing:
     // parquet-java checks few of the fields its thrift classes and footer converter
     // rely on, so a missing one ends in a NullPointerException, ClassCastException or
     // similar from many places. The CLI reports those as a normal error (exit 1).
-    // Errors (stack overflow, out of memory) from the same code still fail the run.
-    val inParquetJavaParser = frames.exists { f =>
+    // Errors (stack overflow, out of memory) from the same code still fail the run, and
+    // so does an exception thrown by parqueteer code that the parser calls.
+    val inParquetJavaParser = frames.takeWhile(!_.getClassName.startsWith(Parqueteer)).exists { f =>
       f.getClassName == classOf[Util].getName ||
       f.getClassName == classOf[ParquetMetadataConverter].getName
     }
@@ -83,10 +92,35 @@ private[fuzz] object ParquetMetadataFuzzing:
     }
     inParquetJavaParser || missingPageTypeHeader
 
+  private val Parqueteer = "io.github.yusukensanta.parqueteer."
+
   // PageInspector is private to its package.
-  private val PageInspectorClass =
-    "io.github.yusukensanta.parqueteer.core.repositories.PageInspector$"
+  private val PageInspectorClass = Parqueteer + "core.repositories.PageInspector$"
 end ParquetMetadataFuzzing
+
+/**
+ * Fails an input that takes too long, with the stack of the code that is stuck.
+ *
+ * libFuzzer has a limit of its own, but ClusterFuzzLite does not report the timeouts
+ * it finds. This one is an ordinary failure to both.
+ */
+private[fuzz] object TimeLimit:
+
+  final class Exceeded(limit: FiniteDuration, stack: Array[StackTraceElement])
+      extends Error(s"input still running after $limit"):
+    setStackTrace(stack)
+
+  /** Runs `body` on another thread and rethrows what it throws. */
+  def run(limit: FiniteDuration)(body: => Unit): Unit =
+    val task   = new FutureTask[Unit](() => body)
+    val thread = new Thread(task, "fuzz-input")
+    thread.setDaemon(true)
+    thread.start()
+    try task.get(limit.toMillis, TimeUnit.MILLISECONDS)
+    catch
+      case e: ExecutionException => throw e.getCause
+      case _: TimeoutException   => throw new Exceeded(limit, thread.getStackTrace)
+end TimeLimit
 
 /**
  * Finds lists that declare more elements than there are bytes left to read.

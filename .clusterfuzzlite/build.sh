@@ -34,10 +34,15 @@ java -cp "$CLASSPATH_LINE" io.github.yusukensanta.parqueteer.fuzz.ParquetSeedCor
 # exception it has thrown often, and ParquetFuzzers.scala tells known defects by theirs.
 for fuzzer in FilterParserFuzzer CsvParserFuzzer LtsvParserFuzzer SizeParserFuzzer \
   ParquetFileFuzzer ParquetFooterFuzzer; do
-  # The parquet targets load thousands of Hadoop classes: instrument only the code to
-  # fuzz, or the start takes minutes and each input is slow.
+  # The parquet targets load thousands of Hadoop classes. Instrument only the code to
+  # fuzz: ClusterFuzzLite kills a target that starts more than 10 s late, and drops a
+  # crash that it cannot reproduce within 30 s, start included.
   case "$fuzzer" in
-    Parquet*) driver_args="'--instrumentation_includes=io.github.yusukensanta.**:org.apache.parquet.**:shaded.parquet.**'" ;;
+    Parquet*)
+      classes='io.github.yusukensanta.**:org.apache.parquet.**:shaded.parquet.org.apache.thrift.**'
+      driver_args="'--instrumentation_includes=$classes' '--custom_hook_includes=$classes' \
+'--instrumentation_excludes=org.apache.parquet.column.values.**'"
+      ;;
     *) driver_args="" ;;
   esac
   echo "#!/bin/bash
