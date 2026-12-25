@@ -52,7 +52,7 @@ Sources are under `src/main/scala/io/github/yusukensanta/parqueteer/`, tests mir
    `inline` is a soft keyword in Scala 3: don't use it as a name.
 3. Every behaviour change ships with tests (ScalaTest; ScalaCheck for properties).
 4. `.gitignore` ignores `*.md` except a listed few: a new tracked doc needs its own `!path` entry.
-5. parqueteer never overwrites an output: a write path refuses an existing output before writing (`OutputExists`, exit 8), through `StreamWriteSupport.refuseExistingOutput` or an equivalent check, and a failed write deletes its partial output. New outputs are committed or discarded through `OutputCommit`, which never deletes a file another writer created meanwhile.
+5. parqueteer never overwrites an output: a write path refuses an existing output before writing (`OutputExists`, exit 8), through `StreamWriteSupport.refuseExistingOutput` or an equivalent check, and a failed write deletes its partial output. New outputs are committed or discarded through `OutputCommit`, which never deletes a file that may be another writer's: after a failed upload to S3 or GCS the path is left alone.
 6. Strings from a file's footer (column names, `created_by`, key-value metadata, statistics) pass through `CellValue.sanitizeTerminal` or `sanitizeInline` before they reach a terminal.
 7. Change only what the issue or request asks; open a follow-up issue instead of widening a PR.
 

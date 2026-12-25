@@ -23,7 +23,8 @@ trait ParquetRepository:
    * Writes a new parquet file. Never overwrites: fails with an
    * OutputExistsException when something already exists at `location`, also
    * when it appeared while this write ran. After any other failure the
-   * implementation has removed its own partial output, so callers must not
+   * implementation has removed its own partial output, or kept an object that
+   * may be another writer's (the error then says so), so callers must not
    * delete anything. The same holds for `writeContentStream`.
    */
   def writeContent(

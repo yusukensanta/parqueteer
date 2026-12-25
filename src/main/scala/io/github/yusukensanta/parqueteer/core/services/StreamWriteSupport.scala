@@ -52,7 +52,8 @@ private[services] class StreamWriteSupport(repository: ParquetRepository):
    * the partial output deleted. When the commit fails because another writer
    * created the output after the pre-check (object stores enforce
    * no-overwrite only at upload time), the result is OutputExists and nothing
-   * is deleted: that object is not this run's.
+   * is deleted: that object is not this run's. See OutputCommit for what
+   * happens to the output after any other commit failure.
    */
   def writeNewOutput(outputLocation: StorageLocation)(
       write: java.io.OutputStream => Either[ParqueteerError, Long]

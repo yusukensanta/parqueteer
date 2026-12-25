@@ -1,6 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
 import io.github.yusukensanta.parqueteer.core.models.*
+import io.github.yusukensanta.parqueteer.core.models.ParqueteerError.toParqueteerError
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.*
 import org.apache.hadoop.fs.permission.FsPermission
@@ -10,8 +11,8 @@ import org.apache.parquet.example.data.simple.SimpleGroupFactory
 import org.apache.parquet.schema.{MessageType, MessageTypeParser}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import java.io.{ByteArrayOutputStream, IOException, OutputStream}
-import java.net.URI
+import java.io.{ByteArrayOutputStream, FileNotFoundException, IOException, OutputStream}
+import java.net.{SocketException, URI}
 import java.nio.file.Files
 import scala.util.{Success, Try}
 
@@ -25,6 +26,7 @@ class FakeStore:
   var aborted: Int                    = 0
   var abortable: Boolean              = true
   var closeFailure: Option[Throwable] = None
+  var publishBeforeFailure: Boolean   = false     // closeFailure is only a lost response
   var writeFailureAt: Option[Int]     = None      // fail once this many bytes were written
   var conflict: String => Throwable   = new FileAlreadyExistsException(_)
 
@@ -40,10 +42,11 @@ class FakeStore:
     override def close(): Unit =
       if !done then
         done = true
-        closeFailure.foreach(throw _)
+        if !publishBeforeFailure then closeFailure.foreach(throw _)
         if objects.contains(key) then throw conflict(key)
         objects += key -> buffer.toString("ISO-8859-1")
         published += 1
+        closeFailure.foreach(throw _)
 
     override def hasCapability(capability: String): Boolean =
       abortable && capability == StreamCapabilities.ABORTABLE_STREAM
@@ -204,12 +207,43 @@ class NewParquetFileTest extends AnyFlatSpec with Matchers:
     (store.published, store.aborted, deletes) shouldBe (0, 1, 0)
   }
 
-  it should "delete what a failed upload may have left" in {
+  // What S3A throws for a final request that got 501, 403, 500 or no answer.
+  private val uploadFailures: List[Throwable] = List(
+    new IOException("NotImplemented (Service: S3, Status Code: 501)"),
+    new java.nio.file.AccessDeniedException(outKey, null, "Status Code: 403"),
+    new IOException("InternalError (Service: S3, Status Code: 500)"),
+    new IOException("connection reset"),
+    new SocketException("reset")
+  )
+
+  it should "keep another writer's object when the upload fails for any other reason" in
+    uploadFailures.foreach { failure =>
+      val store = new FakeStore
+      store.closeFailure = Some(failure)
+      val (result, deletes) = run(store) { write =>
+        writeOne(write)
+        store.objects += outKey -> "theirs"
+      }
+      withClue(failure.toString) {
+        result.failed.get.getMessage should include("may or may not exist")
+        deletes shouldBe 0
+        store.objects(outKey) shouldBe "theirs"
+      }
+    }
+
+  it should "keep its own complete object when only the response to the upload was lost" in {
     val store = new FakeStore
-    store.closeFailure = Some(new IOException("connection reset"))
+    store.publishBeforeFailure = true
+    // S3A's retry of CompleteMultipartUpload finds no such upload.
+    store.closeFailure =
+      Some(new FileNotFoundException("NoSuchUpload (Service: S3, Status Code: 404)"))
     val (result, deletes) = run(store)(writeOne)
-    result.failed.get.getMessage shouldBe "connection reset"
-    deletes shouldBe 1
+    val error             = result.toParqueteerError.left.toOption.get
+    error shouldBe a[ParqueteerError.IOError]
+    error.userMessage should (include("may or may not exist") and include(outKey) and
+      include("NoSuchUpload"))
+    deletes shouldBe 0
+    store.objects(outKey) should endWith("PAR1")
   }
 
   "HadoopParquetRepository" should "remove its own partial file after a failed local write" in {

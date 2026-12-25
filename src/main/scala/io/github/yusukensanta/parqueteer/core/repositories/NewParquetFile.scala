@@ -20,8 +20,9 @@ private[repositories] object NewParquetFile:
   /**
    * Creates the file at `location`, hands `rows` a function that appends one
    * row, and publishes the file. Throws OutputExistsException when something
-   * already exists there, now or at the commit. After any other failure
-   * nothing of this run is left (`delete` removes the file at `location`).
+   * already exists there, now or at the commit. After a failed write nothing
+   * of this run is left (`delete` removes the file at `location`); for a
+   * failed commit see OutputCommit.commit.
    */
   def write(
       location: StorageLocation,

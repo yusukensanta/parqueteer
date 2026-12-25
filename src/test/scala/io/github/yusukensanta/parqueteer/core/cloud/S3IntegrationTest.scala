@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.cloud
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.repositories.HadoopParquetRepository
+import io.github.yusukensanta.parqueteer.core.repositories.{HadoopParquetRepository, OutputCommit}
 import org.scalatest.{BeforeAndAfterAll, Tag}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -367,6 +367,20 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
       }
       .isFailure shouldBe true
     keyExists(outKey) shouldBe false
+  }
+
+  "PARQUETEER_S3_CONDITIONAL_CREATE=false" should "restore the unconditional upload" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val outKey  = "race/unconditional.txt"
+    val out     = S3Location(testBucket, outKey)
+    val manager = new S3CredentialManager():
+      override def env(name: String): Option[String] =
+        if name == S3CredentialManager.ConditionalCreateVar then Some("false") else super.env(name)
+    val stream = OutputCommit.createNew(out, manager.configureHadoop(out).get)
+    stream.write("mine".getBytes("UTF-8"))
+    putTheirs(outKey)
+    stream.close()
+    readObject(outKey) shouldBe "mine"
   }
 
   "A text write that loses the race for its S3 key" should "return OutputExists and keep the other object" taggedAs S3IntegrationTest in {

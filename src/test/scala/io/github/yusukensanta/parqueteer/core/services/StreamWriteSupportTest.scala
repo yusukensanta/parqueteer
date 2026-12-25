@@ -177,12 +177,63 @@ class StreamWriteSupportTest extends CliTestSupport:
     repo.deleted shouldBe List(cloudOut.path)
   }
 
-  it should "delete the output and report an error when closing (uploading) the stream fails" in {
-    val repo = new RecordingRepository(open = () => Success(new TrackingStream(failOnClose = true)))
-    val res  = new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Right(3L))
-    res.isLeft shouldBe true
-    res.left.toOption.get.userMessage should include("upload failed")
-    repo.deleted shouldBe List(cloudOut.path)
+  it should "keep whatever is at the path when an object store upload fails" in
+    List(cloudOut, GCSLocation("bucket", "out.csv")).foreach { out =>
+      val repo =
+        new RecordingRepository(open = () => Success(new TrackingStream(failOnClose = true)))
+      val res = new StreamWriteSupport(repo).writeNewOutput(out)(_ => Right(3L))
+      withClue(out.path) {
+        res.left.toOption.get shouldBe a[ParqueteerError.IOError]
+        res.left.toOption.get.userMessage should (include("upload failed") and
+          include("may or may not exist"))
+        repo.deleted shouldBe Nil
+      }
+    }
+
+  it should "delete the partial file when closing a local or ABFS file fails" in
+    List(LocalPath("/tmp/out.csv"), AzureLocation("account", "container", "out.csv")).foreach {
+      out =>
+        val repo =
+          new RecordingRepository(open = () => Success(new TrackingStream(failOnClose = true)))
+        val res = new StreamWriteSupport(repo).writeNewOutput(out)(_ => Right(3L))
+        withClue(out.path) {
+          res.left.toOption.get.userMessage should (include("upload failed") and
+            not include "may or may not exist")
+          repo.deleted shouldBe List(out.path)
+        }
+    }
+
+  it should "not delete an ABFS path whose file is no longer the one it created" in
+    List(
+      new java.io.FileNotFoundException("PathNotFound, 404"),
+      new IOException("close", new IOException("InvalidFlushPosition, 400"))
+    ).foreach { gone =>
+      val out  = AzureLocation("account", "container", "out.csv")
+      val repo = new RecordingRepository(open = () => Success(new ConflictOnCloseStream(gone)))
+      val res  = new StreamWriteSupport(repo).writeNewOutput(out)(_ => Right(3L))
+      withClue(gone.toString) {
+        res.left.toOption.get shouldBe a[ParqueteerError.IOError]
+        repo.deleted shouldBe Nil
+      }
+    }
+
+  it should "name the opt-out when an S3 store rejects the conditional upload" in {
+    val variable = "PARQUETEER_S3_CONDITIONAL_CREATE=false"
+
+    def message(failure: Throwable): String =
+      val repo = new RecordingRepository(open = () => Success(new ConflictOnCloseStream(failure)))
+      new StreamWriteSupport(repo)
+        .writeNewOutput(cloudOut)(_ => Right(1L))
+        .left
+        .toOption
+        .get
+        .userMessage
+
+    message(
+      new IOException("NotImplemented: A header you provided implies functionality")
+    ) should include(variable)
+    message(new IOException("Service: S3, Status Code: 501")) should include(variable)
+    message(new IOException("Service: S3, Status Code: 500")) should not include variable
   }
 
   private val commitConflicts: List[Throwable] = List(
@@ -230,16 +281,33 @@ class StreamWriteSupportTest extends CliTestSupport:
     repo.deleted shouldBe Nil
   }
 
-  it should "fall back to close and delete when the stream cannot abort" in
-    List(new AbortableStream(capable = false), new AbortableStream(abortFails = true)).foreach {
-      stream =>
-        val repo = new RecordingRepository(open = () => Success(stream))
-        val err  = ParqueteerError.IOError(new IOException("read failed"))
-        new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Left(err)) shouldBe Left(err)
-        stream.aborted shouldBe false
-        stream.closed shouldBe true
-        repo.deleted shouldBe List(cloudOut.path)
-    }
+  it should "fall back to close and delete when the stream cannot abort" in {
+    val stream = new AbortableStream(capable = false)
+    val repo   = new RecordingRepository(open = () => Success(stream))
+    val err    = ParqueteerError.IOError(new IOException("read failed"))
+    new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Left(err)) shouldBe Left(err)
+    stream.aborted shouldBe false
+    stream.closed shouldBe true
+    repo.deleted shouldBe List(cloudOut.path)
+  }
+
+  it should "neither publish nor delete when the abort itself fails" in {
+    val stream = new AbortableStream(abortFails = true)
+    val repo   = new RecordingRepository(open = () => Success(stream))
+    val err    = ParqueteerError.IOError(new IOException("read failed"))
+    new StreamWriteSupport(repo).writeNewOutput(cloudOut)(_ => Left(err)) shouldBe Left(err)
+    stream.closed shouldBe false
+    repo.deleted shouldBe Nil
+  }
+
+  it should "keep the object when the fallback close of a failed write fails" in {
+    val repo = new RecordingRepository(open = () => Success(new TrackingStream(failOnClose = true)))
+    val err  = ParqueteerError.IOError(new IOException("read failed"))
+    new StreamWriteSupport(repo).writeNewOutput(GCSLocation("bucket", "out.csv"))(_ =>
+      Left(err)
+    ) shouldBe Left(err)
+    repo.deleted shouldBe Nil
+  }
 
   it should "not delete when the fallback close of a failed write hits a commit conflict" in {
     val stream = new ConflictOnCloseStream(
