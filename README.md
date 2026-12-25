@@ -149,7 +149,9 @@ parqueteer write data.csv output.parquet --input-format csv --compression zstd
 # Writer tuning (also on convert and merge): smaller pages, no dictionary encoding
 parqueteer write data.json output.parquet --page-size 64KB --no-dictionary
 
-# Dry-run: validate input without writing
+# Dry-run (also on convert and merge): make the checks of the real run without writing, and
+# exit with the code it would (8 = output exists). CSV, NDJSON and LTSV input is read only up to
+# its first row, so bad rows or schema differences further down are found by the real run
 parqueteer write data.json output.parquet --dry-run
 
 # Explicit schema instead of inference (same contract format as validate --expect-schema)

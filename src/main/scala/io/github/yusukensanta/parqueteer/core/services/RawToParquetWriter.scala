@@ -80,10 +80,82 @@ private[services] class RawToParquetWriter(
       explicitFields: Option[List[FieldSummary]] = None
   ): Either[ParqueteerError, Long] =
     explicitWriteSchema(explicitFields, writeConfig).flatMap { schema =>
-      if inputPath != "-" && inputFormat.isStreamable then
+      if canStream(inputPath, inputFormat) then
         streamOneFormat(inputPath, outputPath, inputFormat, writeConfig, maxRows, schema)
       else bufferedWriteDataFile(inputPath, inputFormat, outputPath, writeConfig, maxRows, schema)
     }
+
+  // Stdin is a single pass, so it can't be streamed twice.
+  private def canStream(inputPath: String, inputFormat: InputFormat): Boolean =
+    inputPath != "-" && inputFormat.isStreamable
+
+  /**
+   * Runs the checks of `streamWriteDataFile` in the same order and writes
+   * nothing. Returns the first row (none for an empty input). A streamed input
+   * is read only up to that row, so a problem further down is not found.
+   */
+  def checkStreamWriteDataFile(
+      inputPath: String,
+      inputFormat: InputFormat,
+      outputPath: String,
+      writeConfig: WriteConfig,
+      maxRows: Option[Long],
+      explicitFields: Option[List[FieldSummary]]
+  ): Either[ParqueteerError, Option[Map[String, CellValue]]] =
+    explicitWriteSchema(explicitFields, writeConfig).flatMap { schema =>
+      if canStream(inputPath, inputFormat) then
+        checkNewOutput(outputPath).flatMap(_ => firstRow(inputPath, inputFormat, schema))
+      else
+        for
+          data <- readDataFile(inputPath, inputFormat, maxRows = maxRows)
+          _    <- checkNewOutput(outputPath)
+          _    <- checkInferable(data, schema)
+        yield data.headOption
+    }
+
+  /** As `checkStreamWriteDataFile`, for `writeMultiRawToParquet`. */
+  def checkMultiRawToParquet(
+      paths: List[String],
+      inputFormat: InputFormat,
+      outputPath: String,
+      writeConfig: WriteConfig,
+      schemaMode: SchemaMode,
+      explicitFields: Option[List[FieldSummary]]
+  ): Either[ParqueteerError, Unit] =
+    explicitWriteSchema(explicitFields, writeConfig).flatMap { schema =>
+      if inputFormat.isStreamable then
+        checkNewOutput(outputPath)
+          .flatMap(_ => Eithers.traverse(paths)(firstRow(_, inputFormat, schema)))
+          .map(_ => ())
+      else
+        for
+          rows <- readCompatibleJson(paths, schemaMode, (_, _, _) => (), schema)
+          _    <- checkNewOutput(outputPath)
+          _    <- checkInferable(rows, schema)
+        yield ()
+    }
+
+  private def checkNewOutput(outputPath: String): Either[ParqueteerError, Unit] =
+    parseLocation(outputPath).flatMap(refuseExistingOutput)
+
+  private def firstRow(
+      path: String,
+      inputFormat: InputFormat,
+      explicitSchema: Option[ParquetSchema]
+  ): Either[ParqueteerError, Option[Map[String, CellValue]]] =
+    for
+      rows <- readDataFile(path, inputFormat, maxRows = Some(1L))
+      // One row says too little about the types to fail on them; none at all
+      // is what the real inference refuses.
+      _ <- if rows.isEmpty then checkInferable(rows, explicitSchema) else Right(())
+    yield rows.headOption
+
+  private def checkInferable(
+      rows: List[Map[String, CellValue]],
+      explicitSchema: Option[ParquetSchema]
+  ): Either[ParqueteerError, Unit] =
+    if explicitSchema.isDefined then Right(())
+    else repository.inferSchemaFromRows(rows.iterator).toParqueteerError.map(_ => ())
 
   /**
    * Turns `--schema` fields into the ParquetSchema every write path uses, and
@@ -190,6 +262,18 @@ private[services] class RawToParquetWriter(
       onProgress: (Int, Int, String) => Unit,
       explicitSchema: Option[ParquetSchema]
   ): Either[ParqueteerError, Long] =
+    for
+      allRows <- readCompatibleJson(paths, schemaMode, onProgress, explicitSchema)
+      _       <- writeFile(outputPath, allRows, writeConfig, explicitSchema)
+    yield allRows.size.toLong
+
+  // The rows of every JSON file, once their schemas are found compatible.
+  private def readCompatibleJson(
+      paths: List[String],
+      schemaMode: SchemaMode,
+      onProgress: (Int, Int, String) => Unit,
+      explicitSchema: Option[ParquetSchema]
+  ): Either[ParqueteerError, List[Map[String, CellValue]]] =
     def inferOne(rows: List[Map[String, CellValue]]): Either[ParqueteerError, List[FieldSummary]] =
       repository
         .inferSchemaFromRows(rows.iterator)
@@ -210,12 +294,8 @@ private[services] class RawToParquetWriter(
             .traverse(rowsPerFile)(inferOne)
             .flatMap(SchemaReconciler.reconcile(_, paths, schemaMode))
             .map(_ => ())
-      allRows = rowsPerFile.toList.flatten
-      rowCount <- writeFile(outputPath, allRows, writeConfig, explicitSchema)
-        .map(_ => allRows.size.toLong)
-    yield rowCount
-
-  end bufferedMultiRawToParquet
+    yield rowsPerFile.toList.flatten
+  end readCompatibleJson
 
   private def streamMultiRawToParquet(
       paths: List[String],

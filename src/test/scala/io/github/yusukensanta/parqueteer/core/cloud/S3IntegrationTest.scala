@@ -310,6 +310,49 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     keyExists("cli/failed.csv") shouldBe false
   }
 
+  "A dry run to S3" should "exit like the real run and create nothing" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+
+    val service = new ParquetService(repo)
+    val csvs    = List("1", "2").map { n =>
+      val f = java.nio.file.Files.createTempFile("parqueteer_dry_run_s3_", ".csv")
+      f.toFile.deleteOnExit()
+      java.nio.file.Files.writeString(f, s"id\n$n\n").toString
+    }
+    val parquets = List("a", "b").map { n =>
+      val loc = S3Location(testBucket, s"dry-run-in/$n.parquet")
+      assertSuccess(repo.writeContent(loc, sampleData, None), "write")
+      loc.path
+    }
+    def codes(dryRun: Boolean): Set[Int] = CliTestAccess
+      .writeCommandCodes(
+        service,
+        csvs,
+        parquets,
+        name => s"s3://$testBucket/dry-run-out/$name",
+        dryRun
+      )
+      .values
+      .toSet
+    def outputs = s3Client
+      .listObjectsV2(
+        ListObjectsV2Request.builder().bucket(testBucket).prefix("dry-run-out/").build()
+      )
+      .contents()
+      .asScala
+      .map(o => (o.key(), o.eTag(), o.lastModified()))
+      .toList
+
+    codes(dryRun = true) shouldBe Set(0)
+    outputs shouldBe empty
+    codes(dryRun = false) shouldBe Set(0)
+    val written = outputs
+    written should have length 7
+    codes(dryRun = true) shouldBe Set(8)
+    codes(dryRun = false) shouldBe Set(8)
+    outputs shouldBe written
+  }
+
   // ── Another writer creates the output while this run is writing (#652) ──
 
   private val theirs = "written by someone else"

@@ -174,18 +174,21 @@ class WriteCommandsTest extends CliTestSupport:
       )
     }
     code should not be 0
-    stderr should include("Failed to read input file")
+    stderr should include("Failed to write file")
   }
 
   // ── executeConvert ─────────────────────────────────────────────────────
 
   "executeConvert" should "show dry-run preview for non-parquet input" in {
+    val input = java.nio.file.Files.createTempFile("input", ".csv")
+    input.toFile.deleteOnExit()
+    java.nio.file.Files.writeString(input, "id\n1\n")
     val out = new ByteArrayOutputStream()
     Console.withOut(new PrintStream(out)) {
       WriteCommands.executeConvert(
         newService(),
         ConvertCommand(
-          "input.csv",
+          input.toString,
           "output.parquet",
           CompressionType.Zstd,
           maxRows = None,
@@ -196,7 +199,7 @@ class WriteCommandsTest extends CliTestSupport:
     }
     val output = out.toString("UTF-8")
     output should include("Dry run")
-    output should include("input.csv")
+    output should include(input.toString)
     output should include("output.parquet")
     output should include("csv")
   }

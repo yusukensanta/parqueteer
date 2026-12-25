@@ -325,10 +325,13 @@ class CommandExecutorTest extends CliTestSupport:
   }
 
   it should "dispatch ConvertCommand with dryRun = true" in {
+    val input = java.nio.file.Files.createTempFile("input", ".csv")
+    input.toFile.deleteOnExit()
+    java.nio.file.Files.writeString(input, "id\n1\n")
     val out  = new ByteArrayOutputStream()
     val code = Console.withOut(new PrintStream(out)) {
       CommandExecutor.execute(
-        ConvertCommand("input.csv", "output.parquet", dryRun = true),
+        ConvertCommand(input.toString, "output.parquet", dryRun = true),
         newService(),
         quietOpts
       )
