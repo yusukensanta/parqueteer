@@ -80,8 +80,9 @@ private class FilterParserImpl(schema: Option[MessageType]):
     Set("AND", "OR", "NOT", "BETWEEN", "IN", "IS", "NULL", "TRUE", "FALSE")
 
   // How an error message names a token: as the user wrote it, never the enum's toString.
-  // A string literal is shown in double quotes, sanitized because it may hold control
-  // characters; the end of input is not a token the user wrote, so it is not quoted.
+  // A string literal is shown in double quotes, however it was written, and sanitized because
+  // it may hold control characters; the end of input is not a token the user wrote, so it is
+  // not quoted.
   private def describe(t: Token): String = t match
     case Token.Kw(name)   => s"'$name'"
     case Token.Id(name)   => s"'${CellValue.sanitizeInline(name)}'"
@@ -132,6 +133,24 @@ private class FilterParserImpl(schema: Option[MessageType]):
               s"Unterminated string literal starting at position $start in filter expression"
             )
           i += 1
+          buf += Token.Str(sb.toString)
+        // As in SQL: '' is a quote and nothing else is special, so a backslash is itself.
+        case '\'' =>
+          val start  = i
+          val sb     = new StringBuilder
+          var closed = false
+          i += 1
+          while i < n && !closed do
+            if input(i) != '\'' then
+              sb.append(input(i)); i += 1
+            else if i + 1 < n && input(i + 1) == '\'' then
+              sb.append('\''); i += 2
+            else
+              closed = true; i += 1
+          if !closed then
+            throw new IllegalArgumentException(
+              s"Unterminated string literal starting at position $start in filter expression — write a quote inside single quotes as ''"
+            )
           buf += Token.Str(sb.toString)
         case '!' if i + 1 < n && input(i + 1) == '=' =>
           buf += Token.Op("!="); i += 2
@@ -434,7 +453,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
               case Token.Str(e) => advance(); Right(Some(e))
               case other        =>
                 Left(
-                  s"Filter parse error: ESCAPE in $op on column '$col' takes a double-quoted character, got ${describe(other)}"
+                  s"Filter parse error: ESCAPE in $op on column '$col' takes a quoted character, got ${describe(other)}"
                 )
           case _ => Right(None)
         for
@@ -447,7 +466,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         yield buildLikeFilter(col, p, negated)
       case other =>
         Left(
-          s"Filter parse error: $op on column '$col' takes a double-quoted string pattern, got ${describe(other)}"
+          s"Filter parse error: $op on column '$col' takes a quoted string pattern, got ${describe(other)}"
         )
   end parseLike
 
