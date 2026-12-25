@@ -4,19 +4,13 @@ import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.formatters.RowStreamWriter
 import io.github.yusukensanta.parqueteer.core.services.{ParquetService, RowPipeline}
 import io.github.yusukensanta.parqueteer.core.util.CredentialRedactor
-import CommandSupport.*
 
-/** Drives RowStreamWriters: deferred begin/end lifecycle and safe local text output files. */
+/** Drives RowStreamWriters: deferred begin/end lifecycle and new text outputs. */
 private[cli] object StreamingOutput:
 
-  // A cloud URI output goes through `service.writeTextOutput` (the parquet
-  // writer's FileSystem, which refuses an existing object and deletes a
-  // partial one). A local output: refuses to silently truncate a pre-existing
-  // output file, then creates it and hands `doRead` a RowStreamWriter over
-  // it. Deletes the just-created file if `doRead` — or the write itself —
-  // fails. We already verified the file didn't pre-exist, so any file at
-  // outputPath afterward was created by this run and is safe to remove on
-  // failure. Shared by the single-file and multi-file parquet→text streaming
+  // Hands `doRead` a RowStreamWriter over a new output, local or cloud.
+  // `service.writeTextOutput` refuses an existing output and deletes a partial
+  // one. Shared by the single-file and multi-file parquet→text streaming
   // conversion paths, which differ only in how `doRead` drives the writer.
   private[cli] def withSafeTextOutput(
       service: ParquetService,
@@ -25,63 +19,22 @@ private[cli] object StreamingOutput:
   )(
       doRead: RowStreamWriter => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
-    if StorageLocationParser.hasCloudScheme(outputPath) then
-      service.writeTextOutput(outputPath)(streamText(_, outFormat)(doRead))
-    else
-      checkOutputWritable(outputPath).flatMap { _ =>
-        val outFilePath = java.nio.file.Paths.get(outputPath)
-        if java.nio.file.Files.exists(outFilePath) then
-          Left(ParqueteerError.OutputExists(outputPath))
-        else
-          scala.util
-            .Try {
-              import java.nio.file.Files
-              Option(outFilePath.getParent).foreach(Files.createDirectories(_))
-              Files.createFile(outFilePath)
-              (
-                outFilePath,
-                new java.io.PrintStream(
-                  new java.io.BufferedOutputStream(Files.newOutputStream(outFilePath), 1 << 16)
-                )
-              )
-            }
-            .toEither
-            .left
-            .map(ParqueteerError.IOError.apply)
-            .flatMap { case (outFile, ps) =>
-              val writer = RowStreamWriter(outFormat, ps)
-              var failed = true
-              try
-                val result     = doRead(writer)
-                val writeError = ps.checkError()
-                failed = result.isLeft || writeError
-                if writeError && result.isRight then
-                  Left(
-                    ParqueteerError.IOError(
-                      new java.io.IOException(
-                        "Output stream write error (disk full or broken pipe)"
-                      )
-                    )
-                  )
-                else result
-              finally
-                ps.close()
-                if failed then scala.util.Try(java.nio.file.Files.deleteIfExists(outFile))
-            }
-        end if
-      }
+    val writeError =
+      if StorageLocationParser.hasCloudScheme(outputPath) then "Output stream write error"
+      else "Output stream write error (disk full or broken pipe)"
+    service.writeTextOutput(outputPath)(streamText(_, outFormat, writeError)(doRead))
 
   // Runs `doRead` over a RowStreamWriter on `out` and flushes it, leaving
   // `out` open: the caller closes (commits) it. PrintStream swallows write
-  // errors, so they are surfaced through checkError.
-  private def streamText(out: java.io.OutputStream, outFormat: OutputFormat)(
+  // errors, so they are surfaced through checkError, as `writeError`.
+  private def streamText(out: java.io.OutputStream, outFormat: OutputFormat, writeError: String)(
       doRead: RowStreamWriter => Either[ParqueteerError, Long]
   ): Either[ParqueteerError, Long] =
     val ps     = new java.io.PrintStream(new java.io.BufferedOutputStream(out, 1 << 16))
     val result = doRead(RowStreamWriter(outFormat, ps))
     ps.flush()
     if ps.checkError() && result.isRight then
-      Left(ParqueteerError.IOError(new java.io.IOException("Output stream write error")))
+      Left(ParqueteerError.IOError(new java.io.IOException(writeError)))
     else result
 
   private[cli] def runWithDeferredBegin(

@@ -1,8 +1,15 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
+import io.github.yusukensanta.parqueteer.core.repositories.{
+  HadoopParquetRepository,
+  ParquetRepository
+}
+import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import org.scalatest.flatspec.AnyFlatSpec
 import java.io.{ByteArrayOutputStream, PrintStream}
+import java.nio.file.Files
+import scala.util.{Failure, Success, Try}
 
 class WriteCommandsTest extends CliTestSupport:
 
@@ -24,7 +31,7 @@ class WriteCommandsTest extends CliTestSupport:
     try
       java.nio.file.Files.writeString(tmpFile, "PREEXISTING")
       val result = WriteCommands.performConvert(
-        newService(),
+        new ParquetService(new LocalOutputRepository()),
         "input.parquet",
         tmpFile.toString,
         ConversionConfig()
@@ -94,6 +101,172 @@ class WriteCommandsTest extends CliTestSupport:
     result.isLeft shouldBe true
     deleted shouldBe List(S3Location("bucket", "out.json").path)
   }
+
+  // ── performConvert: local text output on the real file system ──────────
+
+  private def inTempDir[A](test: java.nio.file.Path => A): A =
+    val dir = Files.createTempDirectory("pqt-text-out")
+    try test(dir)
+    finally
+      val paths = Files.walk(dir)
+      try
+        paths.sorted(java.util.Comparator.reverseOrder()).forEach(p => p.toFile.delete(): Unit)
+      finally paths.close()
+
+  /** The real local file I/O, with fake rows; `rows` runs in place of the parquet read. */
+  private class LocalOutputRepository(
+      rows: (Map[String, CellValue] => Unit) => Try[Long] = process =>
+        defaultContent.rows.foreach(process); Success(1L)
+  ) extends HadoopParquetRepository():
+
+    override def streamContent(file: ParquetFile, config: ReadConfig)(
+        process: Map[String, CellValue] => Unit
+    ): Try[Long] = rows(process)
+
+  private def convertTo(
+      out: java.nio.file.Path,
+      repo: ParquetRepository = new LocalOutputRepository()
+  ): Either[ParqueteerError, Unit] =
+    WriteCommands.performConvert(
+      new ParquetService(repo),
+      "input.parquet",
+      out.toString,
+      ConversionConfig()
+    )
+
+  private def filesIn(dir: java.nio.file.Path): List[String] =
+    dir.toFile.list().toList.sorted
+
+  it should "write a local text output, creating missing directories and no side files" in
+    inTempDir { dir =>
+      val out = dir.resolve("a/b/out.csv")
+      convertTo(out) shouldBe Right(())
+      Files.readString(out).linesIterator.toList shouldBe List("id,name", "1,Alice")
+      filesIn(out.getParent) shouldBe List("out.csv")
+    }
+
+  it should "return OutputExists when another process creates the local output after the check" in
+    inTempDir { dir =>
+      val out  = dir.resolve("out.csv")
+      val repo = new LocalOutputRepository():
+        override def outputExists(location: StorageLocation): Try[Boolean] =
+          val before = super.outputExists(location)
+          Files.writeString(out, "OTHER")
+          before
+      val result = convertTo(out, repo)
+      result shouldBe Left(ParqueteerError.OutputExists(out.toString))
+      result.left.toOption.get.exitCode shouldBe 8
+      Files.readString(out) shouldBe "OTHER"
+    }
+
+  it should "return OutputExists for a dangling symlink and leave it alone" in
+    inTempDir { dir =>
+      val out = Files.createSymbolicLink(dir.resolve("out.csv"), dir.resolve("nowhere"))
+      convertTo(out) shouldBe Left(ParqueteerError.OutputExists(out.toString))
+      filesIn(dir) shouldBe List("out.csv")
+    }
+
+  it should "write a local text output through a symlinked directory" in
+    inTempDir { dir =>
+      val target = Files.createDirectory(dir.resolve("target"))
+      val link   = Files.createSymbolicLink(dir.resolve("link"), target)
+      convertTo(link.resolve("out.csv")) shouldBe Right(())
+      convertTo(link.resolve("sub/out.csv")) shouldBe Right(())
+      filesIn(target) shouldBe List("out.csv", "sub")
+    }
+
+  it should "resolve '..' after a symlink in a local text output as the operating system does" in
+    inTempDir { dir =>
+      val other = Files.createDirectories(dir.resolve("other/target")).getParent
+      val out   = Files
+        .createSymbolicLink(dir.resolve("link"), other.resolve("target"))
+        .resolve("../out.csv")
+      convertTo(out) shouldBe Right(())
+      filesIn(other) shouldBe List("out.csv", "target")
+      filesIn(dir) shouldBe List("link", "other")
+      convertTo(out) shouldBe Left(ParqueteerError.OutputExists(out.toString))
+    }
+
+  it should "keep a leading space in the name of a local text output" in {
+    val out     = java.nio.file.Paths.get(" pqt683-lead.csv")
+    val trimmed = java.nio.file.Paths.get("pqt683-lead.csv")
+    try
+      convertTo(out) shouldBe Right(())
+      Files.exists(out) shouldBe true
+      Files.exists(trimmed) shouldBe false
+    finally List(out, trimmed).foreach(Files.deleteIfExists)
+  }
+
+  it should "suggest a full disk for a failed write to a local text output only" in {
+    def writeError(outputPath: String): String =
+      val repo = new FakeParquetRepository():
+        override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+          Success(new java.io.OutputStream:
+            override def write(b: Int): Unit = throw new java.io.IOException("refused"))
+      WriteCommands
+        .performConvert(newService(repo), "input.parquet", outputPath, ConversionConfig())
+        .left
+        .toOption
+        .get
+        .userMessage
+    writeError("pqt683-full.csv") should include("write error (disk full or broken pipe)")
+    val cloud = writeError("s3://bucket/out.csv")
+    cloud should include("Output stream write error")
+    cloud should not include "disk full"
+  }
+
+  it should "delete the partial local output when the read fails, whatever the file name" in
+    inTempDir { dir =>
+      val failing = new LocalOutputRepository(process =>
+        defaultContent.rows.foreach(process); Failure(new java.io.IOException("corrupt page"))
+      )
+      // Hadoop's Path rejects a relative name with a colon in its first element.
+      List(dir.resolve("out.csv"), java.nio.file.Paths.get("pqt683:partial.csv"))
+        .foreach { out =>
+          val result = convertTo(out, failing)
+          withClue(out.toString) {
+            try
+              result.left.toOption.get.userMessage should include("corrupt page")
+              Files.exists(out) shouldBe false
+            finally Files.deleteIfExists(out)
+          }
+        }
+    }
+
+  it should "report an output path below a file as an I/O error, not as an existing output" in
+    inTempDir { dir =>
+      val plain = Files.writeString(dir.resolve("plain"), "keep")
+      val error = convertTo(plain.resolve("out.csv")).left.toOption.get
+      error.exitCode shouldBe 1
+      error.userMessage should include(plain.toString)
+      Files.readString(plain) shouldBe "keep"
+    }
+
+  it should "name an unwritable output directory, unless the output exists there" in
+    inTempDir { dir =>
+      val readOnly = Files.createDirectory(dir.resolve("ro"))
+      val existing = Files.writeString(readOnly.resolve("existing.csv"), "keep")
+      readOnly.toFile.setWritable(false)
+      try
+        assume(!Files.isWritable(readOnly), "running as root")
+        val error = convertTo(readOnly.resolve("out.csv")).left.toOption.get
+        error.exitCode shouldBe 1
+        error.userMessage should include(s"Output directory is not writable: $readOnly")
+        convertTo(existing) shouldBe Left(ParqueteerError.OutputExists(existing.toString))
+      finally readOnly.toFile.setWritable(true)
+    }
+
+  it should "treat a file:// output as an invalid location instead of creating a 'file:' directory" in
+    inTempDir { dir =>
+      val result = WriteCommands.performConvert(
+        newService(new FakeParquetRepository()),
+        "input.parquet",
+        s"file://$dir/out.csv",
+        ConversionConfig()
+      )
+      result.left.toOption.get shouldBe a[ParqueteerError.InvalidLocation]
+      filesIn(dir) shouldBe Nil
+    }
 
   // ── executeMerge ───────────────────────────────────────────────────────
 

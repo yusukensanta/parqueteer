@@ -528,6 +528,19 @@ class HadoopParquetRepository(
     }
 
   def deleteFile(location: StorageLocation): Try[Unit] =
+    location match
+      case LocalPath(p) =>
+        // Like createOutputStream, not through Hadoop: its Path rejects some
+        // valid local names (a relative name with a colon), which would leave
+        // a partial text output behind. Such a name is never in the cache.
+        val result = Try {
+          val _ = java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(p))
+        }
+        Try(new HadoopPath(p).toString).foreach(footerCache.remove)
+        result
+      case _ => deleteCloudFile(location)
+
+  private def deleteCloudFile(location: StorageLocation): Try[Unit] =
     withHadoopConfig(location) { hadoopConfig =>
       val cacheKey = new HadoopPath(location.path).toString
       val result   = Try {
@@ -556,7 +569,7 @@ class HadoopParquetRepository(
       case LocalPath(p) =>
         Try {
           val path = java.nio.file.Paths.get(p)
-          Option(path.toAbsolutePath.getParent).foreach(java.nio.file.Files.createDirectories(_))
+          Option(path.toAbsolutePath.getParent).foreach(prepareOutputDirectory)
           java.nio.file.Files.newOutputStream(
             path,
             java.nio.file.StandardOpenOption.CREATE_NEW,
@@ -568,6 +581,18 @@ class HadoopParquetRepository(
         withHadoopConfig(location) { hadoopConfig =>
           Try(OutputCommit.createNew(location, hadoopConfig))
         }
+
+  // createDirectories reports a file in the place of a directory as
+  // FileAlreadyExistsException, which must not be taken for an existing output.
+  // Before JDK 19 it does so for a symlink to a directory too, hence the check.
+  private def prepareOutputDirectory(dir: java.nio.file.Path): Unit =
+    try if !java.nio.file.Files.isDirectory(dir) then java.nio.file.Files.createDirectories(dir)
+    catch
+      case ex: java.nio.file.FileAlreadyExistsException =>
+        throw new IOException(s"Output directory path is not a directory: ${ex.getFile}", ex)
+    // Not a directory here means a ".." below a missing one: the open reports it.
+    if java.nio.file.Files.isDirectory(dir) && !java.nio.file.Files.isWritable(dir) then
+      throw new IOException(s"Output directory is not writable: $dir")
 
   def readStats(file: ParquetFile): Try[FileStats] =
     withHadoopConfig(file.location) { hadoopConfig =>

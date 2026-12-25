@@ -1,7 +1,10 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.repositories.ParquetRepository
+import io.github.yusukensanta.parqueteer.core.repositories.{
+  HadoopParquetRepository,
+  ParquetRepository
+}
 import io.github.yusukensanta.parqueteer.core.services.ParquetService
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -72,6 +75,12 @@ trait CliTestSupport extends AnyFlatSpec with Matchers:
       detailedMetadataResult
     override def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]] = schemaFieldsResult
     override def deleteFile(location: StorageLocation): Try[Unit]             = deleteResult
+
+    // Local text outputs are really written, so tests can read them back.
+    override def createOutputStream(location: StorageLocation): Try[java.io.OutputStream] =
+      location match
+        case _: LocalPath => new HadoopParquetRepository().createOutputStream(location)
+        case _            => super.createOutputStream(location)
 
     override def inferSchemaFromRows(
         rows: Iterator[Map[String, CellValue]]
