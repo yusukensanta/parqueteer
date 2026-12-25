@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.cli
 
-import io.circe.{parser, Json}
+import io.circe.Json
 import io.github.yusukensanta.parqueteer.core.formatters.TableFormatter
 import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.repositories.LogicalTypeFixtures
@@ -56,10 +56,8 @@ class SchemaDetailTest extends AnyFlatSpec with Matchers:
 
   "CliOutputFormatter.formatSchemaJson" should "add structured physicalType/logicalType fields" in {
     val file = ParquetFile(LocalPath("/tmp/x.parquet"), schema = Some(schema))
-    val cols = parser
-      .parse(CliOutputFormatter.formatSchemaJson(file))
-      .toOption
-      .get
+    val cols = CliOutputFormatter
+      .formatSchemaJson(file)
       .hcursor
       .downField("columns")
       .focus
@@ -100,10 +98,10 @@ class SchemaDetailTest extends AnyFlatSpec with Matchers:
     parse("schema", "/tmp/a.parquet", "--detail").detail shouldBe true
   }
 
-  "InspectCommands.formatSchemaText" should "switch to the detail table only when asked" in {
+  "InspectCommands.formatSchemaTable" should "switch to the detail table only when asked" in {
     val file = ParquetFile(LocalPath("/tmp/x.parquet"), schema = Some(schema))
-    InspectCommands.formatSchemaText(file, OutputFormat.Table) should not include "isAdjustedToUTC"
-    InspectCommands.formatSchemaText(file, OutputFormat.Table, detail = true) should include(
+    InspectCommands.formatSchemaTable(file) should not include "isAdjustedToUTC"
+    InspectCommands.formatSchemaTable(file, detail = true) should include(
       "isAdjustedToUTC=true"
     )
   }
@@ -112,7 +110,7 @@ class SchemaDetailTest extends AnyFlatSpec with Matchers:
     val file = ParquetFile(LocalPath("/tmp/x.parquet"), schema = Some(schema))
     val json = CliOutputFormatter.formatSchemaJson(file)
     io.github.yusukensanta.parqueteer.core.services.SchemaContract
-      .parse(json)
+      .parse(json.spaces2)
       .map(_.map(_.name)) shouldBe Right(schema.columns.map(_.name))
   }
 
@@ -139,10 +137,8 @@ class SchemaDetailTest extends AnyFlatSpec with Matchers:
 
   it should "emit groups, levels and fieldId in JSON" in {
     val file = ParquetFile(LocalPath("/tmp/x.parquet"), schema = Some(schema))
-    val cols = parser
-      .parse(CliOutputFormatter.formatSchemaJson(file))
-      .toOption
-      .get
+    val cols = CliOutputFormatter
+      .formatSchemaJson(file)
       .hcursor
       .downField("columns")
       .focus

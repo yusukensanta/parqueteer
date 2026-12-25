@@ -86,6 +86,9 @@ class S3CredentialManager(
             S3Tuning.MultipartThreshold
           )
 
+          // S3A then uploads with a plain PUT, checking for the key only when it opens the stream.
+          if !conditionalCreate then conf.setBoolean("fs.s3a.create.conditional.enabled", false)
+
           env("AWS_ENDPOINT_URL").foreach { rawEndpoint =>
             val endpoint = if !rawEndpoint.contains("://") then
               io.github.yusukensanta.parqueteer.core.util.Warnings.emit(
@@ -103,6 +106,22 @@ class S3CredentialManager(
       case _ =>
         Failure(new IllegalArgumentException("Expected S3Location"))
 
+  /** Off only on request, for S3-compatible stores that reject `If-None-Match`. */
+  private def conditionalCreate: Boolean =
+    env(S3CredentialManager.ConditionalCreateVar).map(_.toLowerCase(java.util.Locale.ROOT)) match
+      case Some("false" | "0" | "no" | "off")            => false
+      case None | Some("" | "true" | "1" | "yes" | "on") => true
+      case Some(other)                                   =>
+        io.github.yusukensanta.parqueteer.core.util.Warnings.emit(
+          s"${S3CredentialManager.ConditionalCreateVar}=$other is not recognized (true/false); ignoring"
+        )
+        true
+
   private[cloud] def endpointDisablesSsl(endpoint: String): Boolean =
     endpoint.toLowerCase(java.util.Locale.ROOT).startsWith("http://")
 end S3CredentialManager
+
+object S3CredentialManager:
+
+  /** Set to false to write to a store without conditional writes; see the README. */
+  val ConditionalCreateVar: String = "PARQUETEER_S3_CONDITIONAL_CREATE"

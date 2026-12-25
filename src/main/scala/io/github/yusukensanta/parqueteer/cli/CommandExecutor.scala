@@ -26,10 +26,7 @@ private[cli] object CommandExecutor:
         )
 
       case cmd: InfoCommand =>
-        withResolvedPaths(service, cmd.filePath, "Failed to get file info", globalOptions)(
-          path => executeInfo(service, cmd.copy(filePath = path), globalOptions),
-          paths => executeInfoMulti(service, paths, cmd, globalOptions)
-        )
+        executeInfo(service, cmd, globalOptions)
 
       case cmd: WriteCommand =>
         withResolvedPaths(service, cmd.inputPath, "Failed to write file", globalOptions)(
@@ -59,31 +56,19 @@ private[cli] object CommandExecutor:
         executeConfig(cmd, globalOptions)
 
       case cmd: SchemaCommand =>
-        withResolvedPaths(service, cmd.filePath, "Failed to read schema", globalOptions)(
-          path => executeSchemaInfo(service, cmd.copy(filePath = path), globalOptions),
-          paths => executeSchemaInfoMulti(service, paths, cmd.format, cmd.detail, globalOptions)
-        )
+        executeSchemaInfo(service, cmd, globalOptions)
 
       case cmd: SchemaDiffCommand =>
         executeSchemaDiff(service, cmd, globalOptions)
 
       case cmd: StatsCommand =>
-        withResolvedPaths(service, cmd.filePath, "Failed to get stats", globalOptions)(
-          path => executeStats(service, cmd.copy(filePath = path), globalOptions),
-          paths => executeStatsMulti(service, paths, cmd, globalOptions)
-        )
+        executeStats(service, cmd, globalOptions)
 
       case cmd: MetadataCommand =>
-        withResolvedPaths(service, cmd.filePath, "Failed to read metadata", globalOptions)(
-          path => executeMetadata(service, cmd.copy(filePath = path), globalOptions),
-          paths => executeMetadataMulti(service, paths, cmd, globalOptions)
-        )
+        executeMetadata(service, cmd, globalOptions)
 
       case cmd: CountCommand =>
-        withResolvedPaths(service, cmd.filePath, "Failed to count rows", globalOptions)(
-          path => executeCount(service, cmd.copy(filePath = path), globalOptions),
-          paths => executeCountMulti(service, paths, cmd, globalOptions)
-        )
+        executeCount(service, cmd, globalOptions)
 
       case cmd: MergeCommand =>
         resolveAllGlobs(service, cmd.inputPaths) match
@@ -93,22 +78,6 @@ private[cli] object CommandExecutor:
 
       case CompletionsCommand(shell) =>
         executeCompletions(shell, globalOptions)
-
-  /**
-   * Expands a possibly-glob `path` and routes to the single-file handler for
-   * exactly one match, or the multi-file handler otherwise. Resolution errors
-   * (bad location, no glob match) are reported with `errorPrefix`.
-   */
-  private def withResolvedPaths(
-      service: ParquetService,
-      path: String,
-      errorPrefix: String,
-      globalOptions: GlobalOptions
-  )(single: String => Int, multi: List[String] => Int): Int =
-    service.resolveGlob(path) match
-      case Left(error)      => reportError(errorPrefix, globalOptions)(error)
-      case Right(List(one)) => single(one)
-      case Right(paths)     => multi(paths)
 
   private[cli] def resolveAllGlobs(
       service: ParquetService,

@@ -14,7 +14,7 @@ object CsvParser:
   /**
    * Converts a header row + data rows into typed record maps. Shared by the
    * whole-content path (`parseRfc4180(content).iterator`) and the streaming
-   * path (`parseRecordsIncremental`) so both apply identical header/trailing
+   * path (`parseRecords`) so both apply identical header/trailing
    * comma/field-count handling.
    */
   def rowsToMaps(
@@ -62,111 +62,116 @@ object CsvParser:
         s"CSV header has duplicate column $noun $names; every column needs a unique name"
       )
 
-  /**
-   * Parses CSV rows from a line iterator (e.g. `Source.fromFile(path).getLines()`)
-   * instead of a fully-materialized String, so callers can stream a file
-   * without loading it whole. `getLines()` strips line terminators, which
-   * would corrupt a quoted field containing a literal newline — those need
-   * to be re-joined across line-iterator calls before being handed to
-   * `parseRfc4180`, which already implements the full RFC 4180 state
-   * machine (quote/escape/delimiter handling) correctly for a complete
-   * chunk of text.
-   */
-  def parseRecordsIncremental(lines: Iterator[String]): Iterator[Array[String]] =
-    new Iterator[Array[String]]:
-      private var pending: List[Array[String]] = Nil
-      private var carry: String                = ""
-
-      private def fill(): Unit =
-        while pending.isEmpty && lines.hasNext do
-          val line      = lines.next()
-          val candidate = if carry.isEmpty then line else carry + "\n" + line
-          try
-            pending = parseRfc4180(candidate + "\n")
-            carry = ""
-          catch
-            case e: IllegalArgumentException
-                if e.getMessage != null &&
-                  e.getMessage.startsWith("Unterminated quoted field") =>
-              carry = candidate
-        // Input exhausted with an unresolved quoted field: no more lines will
-        // arrive to close it, so surface the same error `parseRfc4180` would
-        // raise for whole-content input, instead of silently dropping it.
-        if pending.isEmpty && carry.nonEmpty && !lines.hasNext then parseRfc4180(carry + "\n"): Unit
-
-      def hasNext: Boolean =
-        fill(); pending.nonEmpty
-
-      def next(): Array[String] =
-        fill()
-        if pending.isEmpty then throw new NoSuchElementException("next on empty iterator")
-        val row = pending.head
-        pending = pending.tail
-        row
-
+  /** All records of a CSV text held in memory; see `parseRecords`. */
   def parseRfc4180(content: String): List[Array[String]] =
-    val records = scala.collection.mutable.ListBuffer.empty[Array[String]]
-    val fields  = scala.collection.mutable.ArrayBuffer.empty[String]
-    val current = new StringBuilder
-    var inQuote = false
-    // RFC 4180 §2.5: after a closing quote, only delimiter/newline/EOF is valid.
-    var postQuote = false
+    parseRecords(new java.io.StringReader(content)).toList
+
+  /**
+   * Parses RFC 4180 records lazily from a character stream: each character is
+   * read once and only the current record is held in memory. Line breaks inside
+   * quotes are kept as they are. The caller owns `input` and closes it.
+   */
+  def parseRecords(input: java.io.Reader): Iterator[Array[String]] =
+    new RecordIterator(input)
+
+  private enum State:
+    case Unquoted, Quoted
+    // A quote was read inside a quoted field: it either closes the field or is
+    // the first half of an escaped quote, depending on the next character.
+    case QuoteInQuoted
+
+  private class RecordIterator(input: java.io.Reader) extends Iterator[Array[String]]:
+    // Same size as scala.io.Source's own buffer.
+    private val buffer        = new Array[Char](scala.io.Source.DefaultBufSize)
+    private var bufferLength  = 0
+    private var bufferIndex   = 0
+    private var position      = -1L // of the last character read, from 0
+    private var previousWasCr = false
+    private var finished      = false
+    private var record        = Option.empty[Array[String]]
+    private val fields        = scala.collection.mutable.ArrayBuffer.empty[String]
+    private val current       = new StringBuilder
+    private var state         = State.Unquoted
     // A row whose only field is a quoted empty string ("") is a real record
     // with one empty value, not a blank line, even though both leave a single
     // empty field behind.
-    var rowHadQuote = false
-    var i           = 0
-    val n           = content.length
+    private var rowHadQuote = false
 
-    def finishRow(): Unit =
-      val row = (fields :+ current.toString).toArray
-      current.clear()
-      fields.clear()
-      // A completely blank line produces exactly one empty field; skip it.
-      if row.length > 1 || row(0).nonEmpty || rowHadQuote then records += row
-      rowHadQuote = false
+    def hasNext: Boolean =
+      while record.isEmpty && !finished do step()
+      record.nonEmpty
 
-    while i < n do
-      content(i) match
+    def next(): Array[String] =
+      if !hasNext then throw new NoSuchElementException("next on empty iterator")
+      val row = record.get
+      record = None
+      row
+
+    /** The next character, or -1 at the end of the input. */
+    private def read(): Int =
+      if bufferIndex == bufferLength then
+        bufferLength = input.read(buffer).max(0)
+        bufferIndex = 0
+      if bufferLength == 0 then -1
+      else
+        val c = buffer(bufferIndex)
+        bufferIndex += 1
+        position += 1
+        c.toInt
+
+    private def step(): Unit =
+      val c = read()
+      if c < 0 then finishInput()
+      else
+        state match
+          case State.Quoted =>
+            if c == '"' then state = State.QuoteInQuoted else current.append(c.toChar)
+          case State.QuoteInQuoted =>
+            if c == '"' then
+              current.append('"')
+              state = State.Quoted
+            else if c == ',' || c == '\r' || c == '\n' then
+              state = State.Unquoted
+              unquoted(c.toChar)
+            else
+              fail(
+                s"Malformed CSV: data after closing quote at position $position — " +
+                  "use double-quotes to include quotes inside a field"
+              )
+          case State.Unquoted => unquoted(c.toChar)
+
+    private def unquoted(c: Char): Unit =
+      // The \n of a \r\n that already ended a row is skipped when it arrives, so
+      // a row is available without reading past its \r.
+      val completesCrLf = c == '\n' && previousWasCr
+      previousWasCr = c == '\r'
+      c match
         // RFC 4180: a quote is only meaningful at the start of a field
-        case '"' if !inQuote && current.isEmpty =>
-          inQuote = true
+        case '"' if current.isEmpty =>
+          state = State.Quoted
           rowHadQuote = true
-        case '"' if !inQuote =>
-          postQuote = false
-          current.append('"')
-        case '"' if inQuote && i + 1 < n && content(i + 1) == '"' =>
-          current.append('"'); i += 1
-        case '"' if inQuote =>
-          inQuote = false
-          postQuote = true
-        case ',' if !inQuote =>
-          postQuote = false
+        case ',' =>
           fields += current.toString
           current.clear()
-        case '\r' if !inQuote =>
-          postQuote = false
-          finishRow()
-          if i + 1 < n && content(i + 1) == '\n' then i += 1
-        case '\n' if !inQuote =>
-          postQuote = false
-          finishRow()
-        case c =>
-          if postQuote then
-            throw new IllegalArgumentException(
-              s"Malformed CSV: data after closing quote at position $i — " +
-                "use double-quotes to include quotes inside a field"
-            )
-          current.append(c)
-      end match
-      i += 1
-    end while
-    if inQuote then
-      throw new IllegalArgumentException(
-        "Unterminated quoted field in CSV input"
-      )
-    // Handle content not terminated by a newline
-    if current.nonEmpty || fields.nonEmpty || rowHadQuote then finishRow()
-    records.toList
-  end parseRfc4180
+        case '\r' | '\n' => if !completesCrLf then finishRow()
+        case _           => current.append(c)
+
+    private def finishRow(): Unit =
+      fields += current.toString
+      current.clear()
+      // A completely blank line produces exactly one empty field; skip it.
+      if fields.length > 1 || fields(0).nonEmpty || rowHadQuote then record = Some(fields.toArray)
+      fields.clear()
+      rowHadQuote = false
+
+    private def finishInput(): Unit =
+      if state == State.Quoted then fail("Unterminated quoted field in CSV input")
+      finished = true
+      // The last row may lack a line break; after one, this is a blank line.
+      finishRow()
+
+    private def fail(message: String): Nothing =
+      finished = true
+      throw new IllegalArgumentException(message)
+  end RecordIterator
 end CsvParser

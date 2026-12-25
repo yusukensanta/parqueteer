@@ -123,4 +123,9 @@ trait CliTestSupport extends AnyFlatSpec with Matchers:
       ps.flush()
       (result, baos.toString("UTF-8"))
     finally System.setErr(old)
+
+  protected def captureStdout[A](block: => A): (A, String) =
+    val out    = new ByteArrayOutputStream()
+    val result = Console.withOut(new PrintStream(out))(block)
+    (result, out.toString("UTF-8"))
 end CliTestSupport
