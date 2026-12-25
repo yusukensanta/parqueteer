@@ -37,8 +37,7 @@ class FilterOutsideProjectionTest extends AnyFlatSpec with Matchers:
     loc
 
   private lazy val nested = writeFile(rows)
-  // Without the LIST column a sequential read goes through parquet4s instead of the Group API.
-  private lazy val flat = writeFile(rows.map(_ - "tags"))
+  private lazy val flat   = writeFile(rows.map(_ - "tags"))
 
   private def config(columns: List[String], filter: String, limit: Option[Long], parallelism: Int) =
     ReadConfig(

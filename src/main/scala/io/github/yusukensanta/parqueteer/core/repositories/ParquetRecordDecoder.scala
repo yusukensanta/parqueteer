@@ -1,19 +1,5 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
-import com.github.mjakubowski84.parquet4s.{
-  BinaryValue,
-  BooleanValue,
-  DateTimeValue,
-  DecimalValue,
-  DoubleValue,
-  FloatValue,
-  IntValue,
-  ListParquetRecord,
-  LongValue,
-  NullValue,
-  RowParquetRecord,
-  Value
-}
 import io.github.yusukensanta.parqueteer.core.models.CellValue
 import org.apache.parquet.schema.{
   GroupType,
@@ -48,80 +34,8 @@ private[repositories] object ParquetRecordDecoder:
         )
         CellValue.I64(l)
 
-  def decodeValue(value: Value): CellValue = value match
-    case NullValue                 => CellValue.Null
-    case BooleanValue(b)           => CellValue.Bool(b)
-    case IntValue(i)               => CellValue.I32(i)
-    case LongValue(l)              => CellValue.I64(l)
-    case FloatValue(f)             => CellValue.F32(f)
-    case DoubleValue(d)            => CellValue.F64(d)
-    case BinaryValue(bin)          => CellValue.Str(bin.toStringUsingUTF8)
-    case DateTimeValue(l, _)       => CellValue.I64(l)
-    case DecimalValue(bigInt, fmt) =>
-      CellValue.Dec(
-        scala.math.BigDecimal(new java.math.BigDecimal(bigInt, fmt.scale))
-      )
-    // A repeated primitive field (no LIST annotation) arrives as a ListParquetRecord.
-    // Take the first element to match the parallel decodeGroup path behaviour.
-    // Warning is emitted from convertRecordToMap (which has column context); here just extract.
-    case list: ListParquetRecord =>
-      list.headOption.fold[CellValue](CellValue.Null)(decodeValue)
-    case other =>
-      val cls = other.getClass.getName
-      if warnedVariants.add(cls) then
-        logger.warn(
-          s"Unknown parquet4s Value variant $cls — falling back to toString. " +
-            "Upgrade parqueteer to add explicit support."
-        )
-      CellValue.Str(other.toString)
-
-  def convertRecordToMap(record: RowParquetRecord): Map[String, CellValue] =
-    record.iterator
-      .map {
-        case (col, list: ListParquetRecord) =>
-          val sz = list.size
-          if sz > 1 && warnedVariants.add(s"ListParquetRecord.multivalue:$col")
-          then
-            logger.warn(
-              s"Column '$col': repeated primitive field arrived as ListParquetRecord with $sz " +
-                "values — only the first element is returned. Repeated primitive fields are " +
-                "not yet fully supported."
-            )
-          col -> list.headOption.fold[CellValue](CellValue.Null)(decodeValue)
-        case (col, value) => col -> decodeValue(value)
-      }
-      .to(scala.collection.immutable.ListMap)
-
-  /**
-   * Pre-compute which columns carry raw bytes: BINARY without a text
-   * annotation, and FIXED_LEN_BYTE_ARRAY other than DECIMAL (UUID, FLOAT16,
-   * hashes), as decodePrimitiveAt reads them on the Group-API path.
-   * Call once per file/schema and pass to convertRecordToMapWithSchema to
-   * avoid rebuilding this Set for every row.
-   */
-  def rawBinaryFieldsFor(schema: MessageType): Set[String] =
-    schema.getFields.asScala.collect {
-      case f if f.isPrimitive && isRawBytes(f.asPrimitiveType) => f.getName
-    }.toSet
-
-  private def isRawBytes(pt: PrimitiveType): Boolean =
-    pt.getPrimitiveTypeName match
-      case PrimitiveTypeName.BINARY               => !isTextAnnotation(pt.getLogicalTypeAnnotation)
-      case PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY =>
-        !pt.getLogicalTypeAnnotation
-          .isInstanceOf[LogicalTypeAnnotation.DecimalLogicalTypeAnnotation]
-      case _ => false
-
-  def int96FieldsFor(schema: MessageType): Set[String] =
-    schema.getFields.asScala.collect {
-      case f
-          if f.isPrimitive &&
-            f.asPrimitiveType().getPrimitiveTypeName == PrimitiveTypeName.INT96 =>
-        f.getName
-    }.toSet
-
   // 12-byte Spark/Hive INT96 layout: bytes 0-7 = nanos of day (int64 LE), bytes 8-11 = Julian
-  // day (int32 LE). Julian day 2440588 = 1970-01-01. Shared by both sequential and parallel paths.
+  // day (int32 LE). Julian day 2440588 = 1970-01-01.
   private[repositories] def decodeInt96Binary(bytes: Array[Byte]): CellValue =
     val buf =
       java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -145,126 +59,7 @@ private[repositories] object ParquetRecordDecoder:
       epochPlusSafe(_, ChronoUnit.NANOS)
     )
 
-  // Schema-aware variant: unannotated BINARY fields decoded as Bytes; INT96 fields decoded
-  // directly from raw bytes (parquet4s delivers INT96 as BinaryValue, not DateTimeValue).
-  def convertRecordToMapWithSchema(
-      record: RowParquetRecord,
-      rawBinaryFields: Set[String],
-      int96Fields: Set[String] = Set.empty,
-      nestedFields: Map[String, GroupType] = Map.empty
-  ): Map[String, CellValue] =
-    record.iterator
-      .map { case (key, value) =>
-        val cell = value match
-          case _ if nestedFields.contains(key) => decodeNested(value, nestedFields(key))
-          case list: ListParquetRecord         =>
-            val sz = list.size
-            if sz > 1 && warnedVariants.add(s"ListParquetRecord.multivalue:$key")
-            then
-              logger.warn(
-                s"Column '$key': repeated primitive field arrived as ListParquetRecord with $sz " +
-                  "values — only the first element is returned. Repeated primitive fields are " +
-                  "not yet fully supported."
-              )
-            list.headOption.fold[CellValue](CellValue.Null)(decodeValue)
-          case _ if int96Fields.contains(key) =>
-            value match
-              case BinaryValue(bin) => decodeInt96Binary(bin.getBytes)
-              case _                => decodeValue(value)
-          case _ if rawBinaryFields.contains(key) =>
-            value match
-              case BinaryValue(bin) =>
-                CellValue.Bytes(scala.collection.immutable.ArraySeq.unsafeWrapArray(bin.getBytes))
-              case _ => decodeValue(value)
-          case _ => decodeValue(value)
-        key -> cell
-      }
-      .to(scala.collection.immutable.ListMap)
-
-  def convertRecordToMapWithSchema(
-      record: RowParquetRecord,
-      schema: MessageType
-  ): Map[String, CellValue] =
-    convertRecordToMapWithSchema(
-      record,
-      rawBinaryFieldsFor(schema),
-      int96FieldsFor(schema)
-    )
-
-  /**
-   * Builds a per-file row decoder: the raw-binary/INT96 field sets and the
-   * temporal transformer are computed once from `schema`, then reused for
-   * every record. Shared by the sequential read and streaming read paths so
-   * they can't decode the same file differently.
-   */
-  def rowDecoderFor(schema: MessageType): RowParquetRecord => Map[String, CellValue] =
-    val rawBinaryFields     = rawBinaryFieldsFor(schema)
-    val int96Fields         = int96FieldsFor(schema)
-    val temporalTransformer = buildTemporalTransformer(schema)
-    val nestedFields        = nestedFieldsFor(schema)
-    record =>
-      applyTemporalTransformer(
-        convertRecordToMapWithSchema(record, rawBinaryFields, int96Fields, nestedFields),
-        temporalTransformer
-      )
-
-  /**
-   * Top-level group fields. A STRUCT decodes to CellValue.Struct; any other
-   * group that reaches parquet4s (a MAP, a repeated group) decodes to Null
-   * with a warning, as decodeGroup does. A schema with a LIST or other nested
-   * repeated field is read through decodeGroup instead (see
-   * ParquetSchemaBuilder.needsGroupDecoding).
-   */
-  private def nestedFieldsFor(schema: MessageType): Map[String, GroupType] =
-    schema.getFields.asScala.collect {
-      case f if !f.isPrimitive => f.getName -> f.asGroupType
-    }.toMap
-
   private def isListGroup(g: GroupType): Boolean = ParquetSchemaBuilder.isListGroup(g)
-
-  /** Decodes a primitive parquet4s value with its column's logical type. */
-  private def decodePrimitive(value: Value, pt: PrimitiveType): CellValue =
-    (pt.getPrimitiveTypeName, value) match
-      case (PrimitiveTypeName.INT96, BinaryValue(bin)) => decodeInt96Binary(bin.getBytes)
-      // Same rule as rawBinaryFieldsFor for top-level columns.
-      case (_, BinaryValue(bin)) if isRawBytes(pt) =>
-        CellValue.Bytes(scala.collection.immutable.ArraySeq.unsafeWrapArray(bin.getBytes))
-      case _ =>
-        val cell = decodeValue(value)
-        temporalTransformerFor(pt).fold(cell)(_(cell))
-
-  private def isTextAnnotation(annotation: LogicalTypeAnnotation): Boolean =
-    annotation match
-      case _: LogicalTypeAnnotation.StringLogicalTypeAnnotation |
-          _: LogicalTypeAnnotation.EnumLogicalTypeAnnotation |
-          _: LogicalTypeAnnotation.JsonLogicalTypeAnnotation =>
-        true
-      case _ => false
-
-  /**
-   * Decodes a parquet4s value of a STRUCT field (to any depth) into
-   * CellValue.Struct, decoding leaves by their logical type like top-level
-   * columns. A schema with a repeated field inside a group (a LIST, or a
-   * repeated field in a record) is read through decodeGroup instead (see
-   * ParquetSchemaBuilder.needsGroupDecoding), so here a group of another kind
-   * (a MAP) decodes to Null with a one-time warning.
-   */
-  private[repositories] def decodeNested(value: Value, fieldType: Type): CellValue =
-    value match
-      case NullValue                  => CellValue.Null
-      case _ if fieldType.isPrimitive => decodePrimitive(value, fieldType.asPrimitiveType)
-      case record: RowParquetRecord if ParquetSchemaBuilder.isPlainStruct(fieldType.asGroupType) =>
-        val byName = record.iterator.toMap
-        CellValue.Struct(
-          scala.collection.immutable.VectorMap.from(
-            fieldType.asGroupType.getFields.asScala.map { f =>
-              f.getName -> byName.get(f.getName).fold[CellValue](CellValue.Null)(decodeNested(_, f))
-            }
-          )
-        )
-      case _ =>
-        warnUndecodable(fieldType.getName)
-        CellValue.Null
 
   private def warnUndecodable(name: String): Unit =
     if warnedVariants.add(s"nested:$name") then logger.warn(undecodableMessage(name))
@@ -274,57 +69,15 @@ private[repositories] object ParquetRecordDecoder:
     s"Column '${CellValue.sanitizeInline(name)}' is a nested group type parqueteer can't decode " +
       "(a MAP, or a non-standard LIST layout) — emitting Null."
 
+  // As undecodableMessage.
+  private[repositories] def repeatedMessage(name: String, count: Int): String =
+    s"Column '${CellValue.sanitizeInline(name)}' has $count repeated values — only the first is " +
+      "returned. Repeated primitive fields are not yet fully supported."
+
   // As undecodableMessage; the cause can quote footer strings too.
   private[repositories] def groupLayoutMessage(name: String, cause: String): String =
     s"Column '${CellValue.sanitizeInline(name)}' has a group layout parqueteer can't decode — " +
       s"emitting Null. Cause: ${CellValue.sanitizeInline(String.valueOf(cause))}"
-
-  /**
-   * Pre-compute a per-column transformer from the schema. Call once per file
-   * and pass to applyTemporalTransformer for each row to avoid O(N×K) map
-   * rebuilds (K = temporal column count, N = row count).
-   */
-  def buildTemporalTransformer(
-      schema: MessageType
-  ): Map[String, CellValue => CellValue] =
-    schema.getFields.asScala
-      .filter(_.isPrimitive)
-      .flatMap(field => temporalTransformerFor(field.asPrimitiveType()).map(field.getName -> _))
-      .toMap
-
-  private def temporalTransformerFor(pt: PrimitiveType): Option[CellValue => CellValue] =
-    Option(pt.getLogicalTypeAnnotation).flatMap {
-      case _: LogicalTypeAnnotation.DateLogicalTypeAnnotation =>
-        Some {
-          case CellValue.I32(i) => CellValue.Date(java.time.LocalDate.ofEpochDay(i.toLong))
-          case other            => other
-        }
-      case ts: LogicalTypeAnnotation.TimestampLogicalTypeAnnotation =>
-        ts.getUnit match
-          case LogicalTypeAnnotation.TimeUnit.MILLIS =>
-            Some {
-              case CellValue.I64(l) => CellValue.Ts(java.time.Instant.ofEpochMilli(l))
-              case other            => other
-            }
-          case LogicalTypeAnnotation.TimeUnit.MICROS =>
-            Some {
-              case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.MICROS)
-              case other            => other
-            }
-          case LogicalTypeAnnotation.TimeUnit.NANOS =>
-            Some {
-              case CellValue.I64(l) => epochPlusSafe(l, ChronoUnit.NANOS)
-              case other            => other
-            }
-      case _ => None
-    }
-
-  def applyTemporalTransformer(
-      row: Map[String, CellValue],
-      transformer: Map[String, CellValue => CellValue]
-  ): Map[String, CellValue] =
-    if transformer.isEmpty then row
-    else row.map { case (k, v) => k -> transformer.get(k).fold(v)(_(v)) }
 
   /**
    * Decodes the rows of one row group that pass `recordFilter`, in order, stopping after `maxRows` of them.
@@ -358,8 +111,8 @@ private[repositories] object ParquetRecordDecoder:
   /**
    * Decodes value `r` of field `i` of a Group-API record by its schema type:
    * primitives by their logical type, STRUCT and standard LIST groups (to any
-   * depth) into CellValue.Struct / CellValue.Arr. Matches decodeNested, the
-   * parquet4s path, so sequential and parallel reads agree.
+   * depth) into CellValue.Struct / CellValue.Arr. Any other group (a MAP) is
+   * Null, with a one-time warning.
    */
   private def decodeGroupField(group: Group, i: Int, r: Int, fieldType: Type): CellValue =
     if fieldType.isPrimitive then decodePrimitiveAt(group, i, r, fieldType.asPrimitiveType)
@@ -519,6 +272,7 @@ private[repositories] object ParquetRecordDecoder:
 
   end decodePrimitiveAt
 
+  /** Decodes one record: the decoder of every read, sequential or parallel. */
   def decodeGroup(
       group: Group,
       schema: MessageType
@@ -534,10 +288,7 @@ private[repositories] object ParquetRecordDecoder:
         if repCount == 0 then CellValue.Null
         else if fieldType.isPrimitive then
           if repCount > 1 && warnedVariants.add(s"repeated:$name") then
-            logger.warn(
-              s"Column '$name' has $repCount repeated values — only the first is returned. " +
-                "Repeated primitive fields are not yet fully supported."
-            )
+            logger.warn(repeatedMessage(name, repCount))
           decodePrimitiveAt(group, i, 0, fieldType.asPrimitiveType)
         else
           try decodeGroupField(group, i, 0, fieldType)
