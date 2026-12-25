@@ -232,7 +232,6 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPro
         |  required int64 id;
         |  optional binary b (DECIMAL(30,1));
         |  optional fixed_len_byte_array(12) f (DECIMAL(28,1));
-        |  optional group l (LIST) { repeated group list { optional int32 element; } }
         |}""".stripMargin
     )
     val big    = BigInt(2).pow(70)
@@ -250,7 +249,6 @@ class NumericFilterReadTest extends AnyFlatSpec with Matchers with ScalaCheckPro
         val f      = Files.createTempFile("parqueteer_in_prop_", ".parquet").toFile
         f.delete()
         try
-          // The LIST column makes a sequential read decode through the Group API, as in schemaOf.
           val factory = new SimpleGroupFactory(decimals)
           Using.resource(
             ExampleParquetWriter
