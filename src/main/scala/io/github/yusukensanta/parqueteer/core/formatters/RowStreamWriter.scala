@@ -70,35 +70,38 @@ object RowStreamWriter:
       if !first then out.println("]")
       else if begun then out.println("[]")
 
-  private class CSVRowStreamWriter(out: PrintStream) extends RowStreamWriter:
-
-    private val sample: scala.collection.mutable.ListBuffer[Map[String, CellValue]] =
-      scala.collection.mutable.ListBuffer.empty
-    private var columns: List[String]         = Nil
+  /**
+   * Base for the formats that need their columns before the first row: buffers
+   * the first SampleSize rows, takes the columns from them, and then writes
+   * each row as it arrives. A column first seen later is dropped with one
+   * warning.
+   *
+   * `R` is a row made ready to write, so a sampled row is formatted only once
+   * even where the header depends on it (table widths).
+   */
+  abstract private class SampledRowStreamWriter[R](formatLabel: String) extends RowStreamWriter:
+    private val sample = scala.collection.mutable.ListBuffer.empty[Map[String, CellValue]]
     private var columnsSet: Set[String]       = Set.empty
     private var nameToIndex: Map[String, Int] = Map.empty
     private var flushed                       = false
     private var warnedUnseen                  = false
 
-    private def emitRow(row: Map[String, CellValue]): Unit =
-      val values = OutputFormatter.projectRow(row, nameToIndex, columns.length)
-      out.print(
-        values.iterator
-          .map(v => CSVFormatter.escapeField(if v == null then "" else v.safeDisplay))
-          .mkString(",") + CSVFormatter.Newline
-      )
+    /** Takes a projected row: one value per column, `null` where the row has none. */
+    protected def prepare(values: Array[CellValue]): R
+    protected def writeHeader(columns: List[String], sampled: List[R]): Unit
+    protected def writePrepared(row: R): Unit
+
+    private def project(row: Map[String, CellValue]): R =
+      prepare(OutputFormatter.projectRow(row, nameToIndex, nameToIndex.size))
 
     private def flushSample(): Unit =
-      columns = discoverColumns(sample)
+      val columns = discoverColumns(sample)
       columnsSet = columns.toSet
       nameToIndex = OutputFormatter.indexColumns(columns)
-      // Column names come from the file footer (CLAUDE.md rule 6).
-      out.print(
-        columns
-          .map(c => CSVFormatter.escapeField(CellValue.sanitizeTerminal(c)))
-          .mkString(",") + CSVFormatter.Newline
-      )
-      sample.foreach(emitRow)
+      val sampled = sample.iterator.map(project).toList
+      writeHeader(columns, sampled)
+      sampled.foreach(writePrepared)
+      sample.clear()
       flushed = true
 
     override def writeRow(row: Map[String, CellValue]): Unit =
@@ -106,57 +109,46 @@ object RowStreamWriter:
         sample += row
         if sample.size >= SampleSize then flushSample()
       else
-        if !warnedUnseen then warnedUnseen = warnUnseenColumns(row.keySet, columnsSet, "CSV")
-        emitRow(row)
+        if !warnedUnseen then warnedUnseen = warnUnseenColumns(row.keySet, columnsSet, formatLabel)
+        writePrepared(project(row))
 
     override def end(): Unit =
       if !flushed && sample.nonEmpty then flushSample()
+  end SampledRowStreamWriter
 
-  end CSVRowStreamWriter
+  private class CSVRowStreamWriter(out: PrintStream) extends SampledRowStreamWriter[String]("CSV"):
 
-  private class TableRowStreamWriter(out: PrintStream) extends RowStreamWriter:
-    private val tf = new TableFormatter()
+    override protected def prepare(values: Array[CellValue]): String =
+      line(values.iterator.map(v => if v == null then "" else v.safeDisplay))
 
-    private val sample: scala.collection.mutable.ListBuffer[Map[String, CellValue]] =
-      scala.collection.mutable.ListBuffer.empty
-    private var columns: List[String]         = Nil
-    private var columnsSet: Set[String]       = Set.empty
-    private var nameToIndex: Map[String, Int] = Map.empty
-    private var widths: List[Int]             = Nil
-    private var flushed                       = false
-    private var warnedUnseen                  = false
+    // Column names come from the file footer (CLAUDE.md rule 6).
+    override protected def writeHeader(columns: List[String], sampled: List[String]): Unit =
+      out.print(line(columns.iterator.map(CellValue.sanitizeTerminal)))
 
-    private def projectedDisplay(row: Map[String, CellValue]): List[String] =
-      OutputFormatter
-        .projectRow(row, nameToIndex, columns.length)
-        .iterator
-        .map(v => tf.formatValue(if v == null then CellValue.Null else v))
-        .toList
+    override protected def writePrepared(row: String): Unit = out.print(row)
 
-    private def flushSample(): Unit =
-      columns = discoverColumns(sample)
-      columnsSet = columns.toSet
-      nameToIndex = OutputFormatter.indexColumns(columns)
-      widths = tf.calculateColumnWidths(columns, sample.toList)
+    private def line(fields: Iterator[String]): String =
+      fields.map(CSVFormatter.escapeField).mkString(",") + CSVFormatter.Newline
+
+  private class TableRowStreamWriter(out: PrintStream)
+      extends SampledRowStreamWriter[TableRow]("table"):
+    private val tf                = new TableFormatter()
+    private var widths: List[Int] = Nil
+
+    override protected def prepare(values: Array[CellValue]): TableRow = tf.prepareRow(values)
+
+    override protected def writeHeader(columns: List[String], sampled: List[TableRow]): Unit =
+      widths = tf.columnWidths(columns, sampled)
       out.println(tf.drawTopBorder(widths))
-      out.println(tf.drawRow(columns.map(CellValue.sanitizeInline), widths))
+      out.println(tf.drawHeader(columns, widths))
       out.println(tf.drawSeparator(widths))
-      sample.foreach(r => out.println(tf.drawRow(projectedDisplay(r), widths)))
-      flushed = true
 
-    override def writeRow(row: Map[String, CellValue]): Unit =
-      if !flushed then
-        sample += row
-        if sample.size >= SampleSize then flushSample()
-      else
-        if !warnedUnseen then warnedUnseen = warnUnseenColumns(row.keySet, columnsSet, "table")
-        out.println(tf.drawRow(projectedDisplay(row), widths))
+    override protected def writePrepared(row: TableRow): Unit =
+      out.println(tf.drawDataRow(row, widths))
 
     override def end(): Unit =
-      if !flushed && sample.nonEmpty then flushSample()
+      super.end()
       if widths.nonEmpty then out.println(tf.drawBottomBorder(widths))
-
-  end TableRowStreamWriter
 
   private class LTSVRowStreamWriter(out: PrintStream) extends RowStreamWriter:
     private val fmt = new LTSVFormatter()
@@ -166,43 +158,18 @@ object RowStreamWriter:
       out.print(fmt.rowToLtsv(row))
       out.print('\n')
 
-  private class MarkdownRowStreamWriter(out: PrintStream) extends RowStreamWriter:
+  private class MarkdownRowStreamWriter(out: PrintStream)
+      extends SampledRowStreamWriter[String]("markdown"):
 
-    private val sample: scala.collection.mutable.ListBuffer[Map[String, CellValue]] =
-      scala.collection.mutable.ListBuffer.empty
-    private var columns: List[String]         = Nil
-    private var columnsSet: Set[String]       = Set.empty
-    private var nameToIndex: Map[String, Int] = Map.empty
-    private var flushed                       = false
-    private var warnedUnseen                  = false
+    override protected def prepare(values: Array[CellValue]): String =
+      line(values.iterator.map(v => (if v == null then CellValue.Null else v).display))
 
-    private def cell(v: CellValue): String = MarkdownFormatter.escapeCell(v.display)
-
-    private def renderRow(row: Map[String, CellValue]): String =
-      "| " + OutputFormatter
-        .projectRow(row, nameToIndex, columns.length)
-        .iterator
-        .map(v => cell(if v == null then CellValue.Null else v))
-        .mkString(" | ") + " |"
-
-    private def flushSample(): Unit =
-      columns = discoverColumns(sample)
-      columnsSet = columns.toSet
-      nameToIndex = OutputFormatter.indexColumns(columns)
-      out.println("| " + columns.map(MarkdownFormatter.escapeCell).mkString(" | ") + " |")
+    override protected def writeHeader(columns: List[String], sampled: List[String]): Unit =
+      out.println(line(columns.iterator))
       out.println("| " + columns.map(_ => "---").mkString(" | ") + " |")
-      sample.foreach(r => out.println(renderRow(r)))
-      flushed = true
 
-    override def writeRow(row: Map[String, CellValue]): Unit =
-      if !flushed then
-        sample += row
-        if sample.size >= SampleSize then flushSample()
-      else
-        if !warnedUnseen then warnedUnseen = warnUnseenColumns(row.keySet, columnsSet, "markdown")
-        out.println(renderRow(row))
+    override protected def writePrepared(row: String): Unit = out.println(row)
 
-    override def end(): Unit =
-      if !flushed && sample.nonEmpty then flushSample()
-  end MarkdownRowStreamWriter
+    private def line(cells: Iterator[String]): String =
+      cells.map(MarkdownFormatter.escapeCell).mkString("| ", " | ", " |")
 end RowStreamWriter

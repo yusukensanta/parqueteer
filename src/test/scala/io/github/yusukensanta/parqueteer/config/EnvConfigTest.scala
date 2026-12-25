@@ -15,6 +15,7 @@ class EnvConfigTest extends AnyFlatSpec with Matchers:
     EnvConfig.SupportedVars should contain("PARQUETEER_DEFAULT_FORMAT")
     EnvConfig.SupportedVars should contain("PARQUETEER_COLOR")
     EnvConfig.SupportedVars should contain("NO_COLOR")
+    EnvConfig.SupportedVars should contain("PARQUETEER_S3_CONDITIONAL_CREATE")
   }
 
   "parsedDefaultFormat" should "return None when env var is unset" in {

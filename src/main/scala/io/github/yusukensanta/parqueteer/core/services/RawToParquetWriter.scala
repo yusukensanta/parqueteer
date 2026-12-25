@@ -33,13 +33,7 @@ private[services] class RawToParquetWriter(
     for
       location <- parseLocation(path)
       _        <- refuseExistingOutput(location)
-      // Same failure handling as the streaming paths: a row that fails
-      // mid-write (e.g. a value the explicit schema can't coerce) still lets
-      // the writer close and emit a footer, leaving a valid-looking but
-      // truncated file — delete it, unless the failure was the output already
-      // existing (that file isn't ours to remove).
-      _ <- handleStreamWriteResult(
-        location,
+      _        <- handleStreamWriteResult(
         repository.writeContent(location, data, schema, writeConfig).map(_ => data.size.toLong)
       )
     yield ()
@@ -139,7 +133,7 @@ private[services] class RawToParquetWriter(
           rows.foreach(feed)
         )
       }.flatten
-      count <- handleStreamWriteResult(outputLocation, writeResult)
+      count <- handleStreamWriteResult(writeResult)
     yield count
 
   private def bufferedWriteDataFile(
@@ -279,7 +273,7 @@ private[services] class RawToParquetWriter(
           }(write)
           abortOnReadError(pipelineResult.toTry)
       }
-      count <- handleStreamWriteResult(outputLocation, writeResult)
+      count <- handleStreamWriteResult(writeResult)
     yield count
     end for
   end streamMultiRawToParquet

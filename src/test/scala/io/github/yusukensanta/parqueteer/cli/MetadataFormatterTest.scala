@@ -1,6 +1,5 @@
 package io.github.yusukensanta.parqueteer.cli
 
-import io.circe.parser
 import io.github.yusukensanta.parqueteer.core.models.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -10,7 +9,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
   private val report = MetadataFixtures.report
 
   "formatJson" should "emit valid JSON with file, key-value, schema and row group sections" in {
-    val json   = parser.parse(MetadataFormatter.formatJson(report)).toOption.get.hcursor
+    val json   = MetadataFormatter.formatJson(report).hcursor
     val file   = json.downField("file")
     val chunks = json.downField("rowGroups").downArray.downField("columns")
 
@@ -28,7 +27,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
   }
 
   it should "render absent statistics as null" in {
-    val json   = parser.parse(MetadataFormatter.formatJson(report)).toOption.get.hcursor
+    val json   = MetadataFormatter.formatJson(report).hcursor
     val second = json.downField("rowGroups").downArray.downField("columns").downN(1)
     second.get[Option[String]]("minValue") shouldBe Right(None)
     second.get[Option[Long]]("nullCount") shouldBe Right(None)
@@ -36,7 +35,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
 
   it should "emit an empty key-value object when the file has none" in {
     val out = MetadataFormatter.formatJson(report.copy(keyValueMetadata = Nil))
-    parser.parse(out).toOption.get.hcursor.downField("keyValueMetadata").keys.map(_.toList) shouldBe
+    out.hcursor.downField("keyValueMetadata").keys.map(_.toList) shouldBe
       Some(Nil)
   }
 
@@ -132,7 +131,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
     val long = report.copy(keyValueMetadata = List("big" -> ("y" * 500)))
     MetadataFormatter.formatTable(long) should include("(500 chars)")
     MetadataFormatter.formatTable(long) should not include ("y" * 500)
-    MetadataFormatter.formatJson(long) should include("y" * 500)
+    MetadataFormatter.formatJson(long).spaces2 should include("y" * 500)
   }
 
   "MetadataFormatter.formatJson" should "include groups per column and the schema tree" in {
@@ -164,7 +163,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
         c.copy(groups = List(GroupInfo("tags", "OPTIONAL", Some(LogicalTypeDetail("LIST")))))
       )
     )
-    val json = io.circe.parser.parse(MetadataFormatter.formatJson(report)).toOption.get.hcursor
+    val json = MetadataFormatter.formatJson(report).hcursor
     json.downField("columns").downN(0).downField("groups").downN(0).get[String]("name") shouldBe
       Right("tags")
     json
@@ -177,7 +176,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
 
   it should "emit a null schemaTree when none was read" in {
     val json =
-      io.circe.parser.parse(MetadataFormatter.formatJson(MetadataFixtures.report)).toOption.get
+      MetadataFormatter.formatJson(MetadataFixtures.report)
     json.hcursor.downField("schemaTree").focus shouldBe Some(io.circe.Json.Null)
   }
 
@@ -230,7 +229,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
   }
 
   "formatJson with extended detail" should "nest chunk, row group and file extras" in {
-    val json = parser.parse(MetadataFormatter.formatJson(extendedReport)).toOption.get.hcursor
+    val json = MetadataFormatter.formatJson(extendedReport).hcursor
     json.downField("extended").get[Boolean]("hasFooterSigningKey") shouldBe Right(true)
     val rg = json.downField("rowGroups").downN(0)
     rg.downField("extended").downField("sortingColumns").downN(0).get[String]("column") shouldBe
@@ -329,7 +328,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
   }
 
   "formatJson with page detail" should "nest pageIndex and pages per chunk, null when absent" in {
-    val json = parser.parse(MetadataFormatter.formatJson(pagedReport)).toOption.get.hcursor
+    val json = MetadataFormatter.formatJson(pagedReport).hcursor
     val c0   = json.downField("rowGroups").downN(0).downField("columns").downN(0)
     c0.downField("pageIndex").get[String]("boundaryOrder") shouldBe Right("ASCENDING")
     c0.downField("pageIndex").downField("pages").downN(1).get[Boolean]("isNullPage") shouldBe Right(
@@ -337,7 +336,7 @@ class MetadataFormatterTest extends AnyFlatSpec with Matchers:
     )
     c0.downField("pages").downN(0).get[String]("pageType") shouldBe Right("DICTIONARY_PAGE")
 
-    val plain = parser.parse(MetadataFormatter.formatJson(report)).toOption.get.hcursor
+    val plain = MetadataFormatter.formatJson(report).hcursor
     plain
       .downField("rowGroups")
       .downN(0)

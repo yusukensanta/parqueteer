@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.services
 
-import io.github.yusukensanta.parqueteer.core.models.CellValue
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, InputFormat}
 import io.circe.Json
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -214,5 +214,63 @@ class DataFileReaderTest extends AnyFlatSpec with Matchers:
     val f = tempFileWithContent(".csv", "a\n1\n")
     DataFileReader.withCsvRows(f.getAbsolutePath, None)(_.toList).get
     DataFileReader.withCsvRows(f.getAbsolutePath, None)(_.toList).isSuccess shouldBe true
+  }
+
+  it should "keep CRLF, LF and lone CR line breaks inside a quoted field, same as stdin" in {
+    val content  = "a,b\r\n1,\"w\r\nx\ny\rz\r\n\"\r\n2,\"p\rq\"\r\n"
+    val f        = tempFileWithContent(".csv", content)
+    val viaFile  = DataFileReader.readCsvFile(f.getAbsolutePath).get
+    val viaStdin = DataFileReader
+      .readFromStdin(
+        InputFormat.Csv,
+        new java.io.ByteArrayInputStream(content.getBytes("UTF-8"))
+      )
+      .get
+    viaFile.map(_("b")) shouldBe List(CellValue.Str("w\r\nx\ny\rz\r\n"), CellValue.Str("p\rq"))
+    viaFile shouldBe viaStdin
+  }
+
+  it should "read a quoted field of many lines unchanged" in {
+    val text   = (1 to 20000).map(i => s"line $i").mkString("\r\n")
+    val f      = tempFileWithContent(".csv", "a,b\n1,\"" + text + "\"\n2,x\n")
+    val result = DataFileReader.readCsvFile(f.getAbsolutePath).get
+    result.map(_("b")) shouldBe List(CellValue.Str(text), CellValue.Str("x"))
+  }
+
+  it should "not parse rows past maxRows" in {
+    val f = tempFileWithContent(".csv", "a\n1\n\n2\n\"unterminated\n")
+    DataFileReader.readCsvFile(f.getAbsolutePath, Some(2L)).get should have size 2
+  }
+
+  it should "fail on malformed UTF-8" in {
+    val f = tempFileWithContent(".csv", "")
+    java.nio.file.Files.write(f.toPath, Array[Byte]('a', '\n', 0xff.toByte, '\n'))
+    DataFileReader
+      .readCsvFile(f.getAbsolutePath)
+      .failed
+      .get shouldBe a[java.nio.charset.MalformedInputException]
+  }
+
+  it should "close the file on early stop and on a parse error" in {
+    val fds = java.nio.file.Paths.get("/proc/self/fd")
+    assume(java.nio.file.Files.isDirectory(fds), "needs /proc to list open files")
+    def isOpen(f: java.io.File): Boolean =
+      fds.toFile.listFiles.exists { fd =>
+        scala.util
+          .Try(java.nio.file.Files.readSymbolicLink(fd.toPath))
+          .toOption
+          .contains(f.toPath.toRealPath())
+      }
+    val f    = tempFileWithContent(".csv", "a\n1\n2\n\"unterminated\n")
+    val path = f.getAbsolutePath
+    DataFileReader
+      .withCsvRows(path, None) { rows =>
+        rows.next()
+        isOpen(f)
+      }
+      .get shouldBe true
+    isOpen(f) shouldBe false
+    DataFileReader.withCsvRows(path, None)(_.toList).isFailure shouldBe true
+    isOpen(f) shouldBe false
   }
 end DataFileReaderTest

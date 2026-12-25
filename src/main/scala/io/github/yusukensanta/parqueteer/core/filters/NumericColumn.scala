@@ -145,12 +145,9 @@ private[filters] object NumericColumn:
         FilterApi.binaryColumn(path)
       ):
 
-    // Halved at each step, so a long list does not nest deeply.
+    // One lookup per row; a comparison per literal made a long list slow.
     protected def anyOf(vs: Set[Binary]): Filter =
-      if vs.size == 1 then equal(vs.head)
-      else
-        val (a, b) = vs.splitAt(vs.size / 2)
-        anyOf(a) || anyOf(b)
+      filter(FilterApi.userDefined(column, new BinaryDecimalIn(vs)))
 
     override def equal(v: Binary): Filter = filter(
       FilterApi.and(notNull, FilterApi.and(FilterApi.gtEq(column, v), FilterApi.ltEq(column, v)))
