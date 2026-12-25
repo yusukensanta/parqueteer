@@ -22,7 +22,6 @@ private[services] class MergeOperations(
     abortOnReadError,
     buildExplicitSchema,
     handleStreamWriteResult,
-    projectRow,
     refuseExistingOutput
   }
 
@@ -109,10 +108,9 @@ private[services] class MergeOperations(
       )
     else
       // compression controlled by WriteConfig, not ColumnInfo
-      val explicitSchema                = buildExplicitSchema(mergedFields, compressionCodec = "")
-      val fieldNames                    = mergedFields.map(_.name).toArray
-      val nameToIndex: Map[String, Int] = fieldNames.zipWithIndex.toMap
-      val writeResult                   = repository
+      val explicitSchema = buildExplicitSchema(mergedFields, compressionCodec = "")
+      val columns        = new RowColumns(mergedFields.map(_.name).toArray)
+      val writeResult    = repository
         .writeContentStream(outputLocation, explicitSchema, writeConfig) { write =>
           // Up to `fileParallelism` input files are fetched concurrently
           // ahead of `write`, each buffered through a bounded queue — see
@@ -124,9 +122,7 @@ private[services] class MergeOperations(
           ) { case ((loc, i), sink) =>
             onProgress(i + 1, inputLocations.size, inputPaths(i))
             repository
-              .streamContent(ParquetFile(loc), ReadConfig())(row =>
-                sink(projectRow(row, fieldNames, nameToIndex))
-              )
+              .streamContent(ParquetFile(loc), ReadConfig())(row => sink(columns.project(row)))
               .toEither
           }(write)
           abortOnReadError(pipelineResult.toTry)

@@ -58,10 +58,9 @@ class TableFormatter extends OutputFormatter:
           val truncated = content.rows.take(MaxTableRows)
           (truncated, content.copy(rows = truncated, isPartial = true))
         else (content.rows, content)
-      val columns     = extractColumns(rows, schema)
-      val columnIndex = OutputFormatter.indexColumns(columns)
-      val tableRows   =
-        rows.map(row => prepareRow(OutputFormatter.projectRow(row, columnIndex, columns.length)))
+      val columns   = extractColumns(rows, schema)
+      val tableRows =
+        rows.map(row => prepareRow(OutputFormatter.projectRow(row, columns)))
       val widths = columnWidths(columns, tableRows)
       val sb     = new StringBuilder()
 

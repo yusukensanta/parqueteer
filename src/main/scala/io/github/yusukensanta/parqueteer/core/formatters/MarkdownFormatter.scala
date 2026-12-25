@@ -16,9 +16,8 @@ class MarkdownFormatter extends OutputFormatter:
   ): String =
     if content.rows.isEmpty then "No data to display"
     else
-      val columns     = extractColumns(content.rows, schema)
-      val sb          = new StringBuilder()
-      val columnIndex = OutputFormatter.indexColumns(columns)
+      val columns = extractColumns(content.rows, schema)
+      val sb      = new StringBuilder()
 
       sb.append("| ")
         .append(columns.map(escapeCell).mkString(" | "))
@@ -28,7 +27,7 @@ class MarkdownFormatter extends OutputFormatter:
         .append(" |\n")
 
       content.rows.foreach { row =>
-        val cells  = OutputFormatter.projectRow(row, columnIndex, columns.length)
+        val cells  = OutputFormatter.projectRow(row, columns)
         val values = cells.iterator.map(v => escapeCell(if v == null then "" else v.display)).toList
         sb.append("| ").append(values.mkString(" | ")).append(" |\n")
       }

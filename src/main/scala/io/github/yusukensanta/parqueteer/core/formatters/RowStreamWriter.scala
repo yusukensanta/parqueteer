@@ -81,10 +81,10 @@ object RowStreamWriter:
    */
   abstract private class SampledRowStreamWriter[R](formatLabel: String) extends RowStreamWriter:
     private val sample = scala.collection.mutable.ListBuffer.empty[Map[String, CellValue]]
-    private var columnsSet: Set[String]       = Set.empty
-    private var nameToIndex: Map[String, Int] = Map.empty
-    private var flushed                       = false
-    private var warnedUnseen                  = false
+    private var columns: List[String]   = Nil
+    private var columnsSet: Set[String] = Set.empty
+    private var flushed                 = false
+    private var warnedUnseen            = false
 
     /** Takes a projected row: one value per column, `null` where the row has none. */
     protected def prepare(values: Array[CellValue]): R
@@ -92,12 +92,11 @@ object RowStreamWriter:
     protected def writePrepared(row: R): Unit
 
     private def project(row: Map[String, CellValue]): R =
-      prepare(OutputFormatter.projectRow(row, nameToIndex, nameToIndex.size))
+      prepare(OutputFormatter.projectRow(row, columns))
 
     private def flushSample(): Unit =
-      val columns = discoverColumns(sample)
+      columns = discoverColumns(sample)
       columnsSet = columns.toSet
-      nameToIndex = OutputFormatter.indexColumns(columns)
       val sampled = sample.iterator.map(project).toList
       writeHeader(columns, sampled)
       sampled.foreach(writePrepared)

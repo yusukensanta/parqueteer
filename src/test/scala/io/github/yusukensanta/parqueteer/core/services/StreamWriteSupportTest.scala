@@ -9,25 +9,6 @@ class StreamWriteSupportTest extends CliTestSupport:
 
   private val support = new StreamWriteSupport(new FakeParquetRepository())
 
-  "StreamWriteSupport.projectRow" should "reorder fields and fill missing ones with Null" in {
-    val names = Array("b", "a", "c")
-    val index = names.zipWithIndex.toMap
-    val row   = Map[String, CellValue]("a" -> CellValue.I64(1L), "b" -> CellValue.Str("x"))
-    val out   = support.projectRow(row, names, index)
-    out.keys.toList shouldBe List("b", "a", "c")
-    out("c") shouldBe CellValue.Null
-  }
-
-  it should "drop fields that are not in the target order" in {
-    val names = Array("a")
-    val out   = support.projectRow(
-      Map("a" -> CellValue.I64(1L), "extra" -> CellValue.I64(2L)),
-      names,
-      names.zipWithIndex.toMap
-    )
-    out.keys.toList shouldBe List("a")
-  }
-
   "StreamWriteSupport.buildExplicitSchema" should "mark optional fields with definition level 1" in {
     val schema = support.buildExplicitSchema(
       List(

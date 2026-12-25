@@ -114,26 +114,4 @@ private[services] class StreamWriteSupport(repository: ParquetRepository):
       rowGroupCount = 1L,
       totalRowCount = 0L
     )
-
-  /**
-   * Projects a row onto a fixed field order in one pass instead of
-   * `fieldNames.length` separate `row.getOrElse` ListMap lookups (each
-   * O(row.size), so O(fieldNames.length * row.size) total) — iterating the
-   * row once and resolving each key to an output slot via `nameToIndex` is
-   * O(row.size + fieldNames.length) instead. Missing fields become
-   * `CellValue.Null`. Shared by merge and multi-raw-input-to-parquet, both of
-   * which reconcile per-file rows onto one merged column order.
-   */
-  def projectRow(
-      row: Map[String, CellValue],
-      fieldNames: Array[String],
-      nameToIndex: Map[String, Int]
-  ): Map[String, CellValue] =
-    val values: Array[CellValue] = Array.fill(fieldNames.length)(CellValue.Null)
-    row.foreach { case (k, v) => nameToIndex.get(k).foreach(idx => values(idx) = v) }
-    val builder = scala.collection.immutable.ListMap.newBuilder[String, CellValue]
-    var j       = 0
-    while j < fieldNames.length do
-      builder += fieldNames(j) -> values(j); j += 1
-    builder.result()
 end StreamWriteSupport
