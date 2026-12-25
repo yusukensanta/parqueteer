@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.repositories
 
-import io.github.yusukensanta.parqueteer.core.models.CellValue
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, RowColumns}
 import org.apache.parquet.schema.{
   GroupType,
   LogicalTypeAnnotation,
@@ -94,6 +94,7 @@ private[repositories] object ParquetRecordDecoder:
     val converter = new GroupRecordConverter(requestedSchema)
     // With a filter, read() returns null for each record the filter rejects.
     val recordReader = columnIO.getRecordReader(pageStore, converter, recordFilter)
+    val decodeRow    = rowDecoder(requestedSchema)
     val rowCount     = pageStore.getRowCount
     val result       = List.newBuilder[Map[String, CellValue]]
     var i            = 0L
@@ -103,7 +104,7 @@ private[repositories] object ParquetRecordDecoder:
     while i < rowCount && kept < maxRows do
       val group = recordReader.read()
       if group != null then
-        result += decodeGroup(group, requestedSchema)
+        result += decodeRow(group)
         kept += 1
       i += 1
     result.result()
@@ -272,19 +273,26 @@ private[repositories] object ParquetRecordDecoder:
 
   end decodePrimitiveAt
 
-  /** Decodes one record: the decoder of every read, sequential or parallel. */
-  def decodeGroup(
-      group: Group,
-      schema: MessageType
-  ): Map[String, CellValue] =
-    val builder =
-      scala.collection.immutable.ListMap.newBuilder[String, CellValue]
-    var i = 0
-    while i < schema.getFieldCount do
+  /**
+   * Decodes the records of one read, sequential or parallel. The rows share their column index, so get one decoder per
+   * read, not one per record.
+   */
+  def rowDecoder(schema: MessageType): Group => Map[String, CellValue] =
+    val columns = rowColumns(schema)
+    group => columns.row(decodeFields(group, schema))
+
+  /** The columns of rows read with `schema`, without those in `except`. */
+  def rowColumns(schema: MessageType, except: Set[String] = Set.empty): RowColumns =
+    new RowColumns(schema.getFields.asScala.map(_.getName).filterNot(except).toArray)
+
+  private def decodeFields(group: Group, schema: MessageType): Array[CellValue] =
+    val values = new Array[CellValue](schema.getFieldCount)
+    var i      = 0
+    while i < values.length do
       val fieldType = schema.getType(i)
       val name      = fieldType.getName
       val repCount  = group.getFieldRepetitionCount(i)
-      val value     =
+      values(i) =
         if repCount == 0 then CellValue.Null
         else if fieldType.isPrimitive then
           if repCount > 1 && warnedVariants.add(s"repeated:$name") then
@@ -297,9 +305,8 @@ private[repositories] object ParquetRecordDecoder:
               if warnedVariants.add(s"group-layout:$name") then
                 logger.warn(groupLayoutMessage(name, ex.getMessage))
               CellValue.Null
-      builder += name -> value
       i += 1
     end while
-    builder.result()
-  end decodeGroup
+    values
+  end decodeFields
 end ParquetRecordDecoder

@@ -10,14 +10,14 @@ import org.apache.parquet.example.data.simple.SimpleGroupFactory
 
 class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
 
-  // ── decodeGroup ──────────────────────────────────────────────────────────
+  // ── rowDecoder ───────────────────────────────────────────────────────────
 
-  "ParquetRecordDecoder.decodeGroup" should "decode plain INT32 field" in {
+  "ParquetRecordDecoder.rowDecoder" should "decode plain INT32 field" in {
     val schema = MessageTypeParser.parseMessageType(
       "message root { required int32 age; }"
     )
     val group  = new SimpleGroupFactory(schema).newGroup().append("age", 42)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("age") shouldBe CellValue.I32(42)
   }
 
@@ -27,7 +27,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     val group =
       new SimpleGroupFactory(schema).newGroup().append("big_num", 9876543210L)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("big_num") shouldBe CellValue.I64(9876543210L)
   }
 
@@ -36,7 +36,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       "message root { required boolean active; }"
     )
     val group  = new SimpleGroupFactory(schema).newGroup().append("active", true)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("active") shouldBe CellValue.Bool(true)
   }
 
@@ -47,7 +47,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("name", org.apache.parquet.io.api.Binary.fromString("Alice"))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("name") shouldBe CellValue.Str("Alice")
   }
 
@@ -59,7 +59,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val bin   = org.apache.parquet.io.api.Binary.fromConstantByteArray(bytes)
     val group =
       new SimpleGroupFactory(schema).newGroup().append("raw_data", bin)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("raw_data") match
       case CellValue.Bytes(actual) => actual.toSeq shouldBe bytes.toSeq
       case other                   => fail(s"Expected CellValue.Bytes, got $other")
@@ -72,7 +72,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("label", org.apache.parquet.io.api.Binary.fromString("hello"))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("label") shouldBe CellValue.Str("hello")
   }
 
@@ -82,7 +82,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     // epoch day 0 = 1970-01-01
     val group  = new SimpleGroupFactory(schema).newGroup().append("dob", 0)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("dob") shouldBe CellValue.Date(java.time.LocalDate.of(1970, 1, 1))
   }
 
@@ -93,7 +93,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val epochDay = java.time.LocalDate.of(1990, 6, 15).toEpochDay.toInt
     val group    =
       new SimpleGroupFactory(schema).newGroup().append("birth", epochDay)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("birth") shouldBe CellValue.Date(java.time.LocalDate.of(1990, 6, 15))
   }
 
@@ -103,7 +103,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     // Create group without appending the field — repetition count stays 0
     val group  = new SimpleGroupFactory(schema).newGroup()
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result.contains("maybe_field") shouldBe true
     result("maybe_field") shouldBe CellValue.Null
   }
@@ -120,7 +120,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema).newGroup().append("id", 1)
     // Absent optional nested group must emit Null (not omit the key) so parallel
     // and sequential read paths produce identical key sets.
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("id") shouldBe CellValue.I32(1)
     result("tags") shouldBe CellValue.Null
   }
@@ -132,7 +132,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val micros =
       java.time.Instant.parse("2024-01-01T00:00:00Z").toEpochMilli * 1000L
     val group  = new SimpleGroupFactory(schema).newGroup().append("ts", micros)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("ts") shouldBe CellValue.Ts(
       java.time.Instant.parse("2024-01-01T00:00:00Z")
     )
@@ -143,7 +143,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       "message root { required int64 ts (TIMESTAMP_MICROS); }"
     )
     val group  = new SimpleGroupFactory(schema).newGroup().append("ts", -1L)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("ts") shouldBe CellValue.Ts(
       java.time.Instant.EPOCH.minus(1L, java.time.temporal.ChronoUnit.MICROS)
     )
@@ -155,7 +155,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     val micros = Long.MinValue / 2
     val group  = new SimpleGroupFactory(schema).newGroup().append("ts", micros)
-    ParquetRecordDecoder.decodeGroup(group, schema)("ts") shouldBe CellValue.Ts(
+    ParquetRecordDecoder.rowDecoder(schema)(group)("ts") shouldBe CellValue.Ts(
       java.time.Instant.ofEpochSecond(
         Math.floorDiv(micros, 1_000_000L),
         Math.floorMod(micros, 1_000_000L) * 1000L
@@ -173,7 +173,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("name", org.apache.parquet.io.api.Binary.fromString("Alice"))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result.contains("age") shouldBe true
     result("age") shouldBe CellValue.Null
     result("name") shouldBe CellValue.Str("Alice")
@@ -184,7 +184,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       "message root { optional int32 x; optional int64 y; }"
     )
     val group  = new SimpleGroupFactory(schema).newGroup()
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result.keys.toSet shouldBe Set("x", "y")
     result("x") shouldBe CellValue.Null
     result("y") shouldBe CellValue.Null
@@ -199,7 +199,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       unscaled.toByteArray
     )
     val group  = new SimpleGroupFactory(schema).newGroup().append("price", bin)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("price") shouldBe CellValue.Dec(BigDecimal("9.99"))
   }
 
@@ -208,7 +208,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       "message root { optional int32 z; optional int32 a; optional int32 m; }"
     )
     val group  = new SimpleGroupFactory(schema).newGroup()
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result.keys.toList shouldBe List("z", "a", "m")
   }
 
@@ -228,7 +228,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("ts", Binary.fromConstantByteArray(bytes))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("ts") shouldBe CellValue.Ts(
       java.time.Instant.parse("2024-01-01T00:00:00Z")
     )
@@ -247,7 +247,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("ts", Binary.fromConstantByteArray(bytes))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("ts") shouldBe CellValue.Ts(
       java.time.Instant.ofEpochSecond(1L, 500_000_000L)
     )
@@ -261,7 +261,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group = new SimpleGroupFactory(schema)
       .newGroup()
       .append("fba", Binary.fromConstantByteArray(bytes))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("fba") match
       case CellValue.Bytes(b) => b.toSeq shouldBe bytes.toSeq
       case other              => fail(s"Expected CellValue.Bytes, got $other")
@@ -283,7 +283,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val listContainer = group.addGroup("tags")
     listContainer.addGroup("list").append("element", Binary.fromString("hello"))
     listContainer.addGroup("list").append("element", Binary.fromString("world"))
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("tags") shouldBe CellValue.Arr(Vector(CellValue.Str("hello"), CellValue.Str("world")))
   }
 
@@ -299,7 +299,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     val group = new SimpleGroupFactory(schema).newGroup()
     group.addGroup("tags") // outer list present but no elements
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("tags") shouldBe CellValue.Arr(Vector.empty)
   }
 
@@ -318,7 +318,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     listContainer.addGroup("list").append("element", 1)
     listContainer.addGroup("list")
     listContainer.addGroup("list").append("element", 3)
-    val result = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result = ParquetRecordDecoder.rowDecoder(schema)(group)
     result("nums") shouldBe CellValue.Arr(
       Vector(CellValue.I32(1), CellValue.Null, CellValue.I32(3))
     )
@@ -342,7 +342,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     elem1.append("name", Binary.fromString("a"))
     val elem2 = listContainer.addGroup("list").addGroup("element")
     elem2.append("name", Binary.fromString("b"))
-    val result             = ParquetRecordDecoder.decodeGroup(group, schema)
+    val result             = ParquetRecordDecoder.rowDecoder(schema)(group)
     def item(name: String) =
       CellValue.Struct(scala.collection.immutable.VectorMap("name" -> CellValue.Str(name)))
     result("items") shouldBe CellValue.Arr(Vector(item("a"), item("b")))
@@ -359,7 +359,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     val group = new SimpleGroupFactory(schema).newGroup()
     group.addGroup("address").append("day", 1)
-    ParquetRecordDecoder.decodeGroup(group, schema)("address") shouldBe CellValue.Struct(
+    ParquetRecordDecoder.rowDecoder(schema)(group)("address") shouldBe CellValue.Struct(
       scala.collection.immutable.VectorMap(
         "city" -> CellValue.Null,
         "day"  -> CellValue.Date(java.time.LocalDate.ofEpochDay(1))
@@ -380,7 +380,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
     val group = new SimpleGroupFactory(schema).newGroup()
     group.addGroup("attrs").addGroup("key_value").append("key", "k").append("value", 1)
-    ParquetRecordDecoder.decodeGroup(group, schema)("attrs") shouldBe CellValue.Null
+    ParquetRecordDecoder.rowDecoder(schema)(group)("attrs") shouldBe CellValue.Null
   }
 
   // ── INT96 decoding ─────────────────────────────────────────────────────
@@ -496,5 +496,15 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
       message.exists(c => Character.isISOControl(c)) shouldBe false
       message should include("pwned")
     }
+  }
+
+  "a repeated column name" should "keep its first position and take its last value" in {
+    val schema = MessageTypeParser.parseMessageType(
+      "message m { optional int32 a; optional int32 b; optional int32 a; }"
+    )
+    val group = new SimpleGroupFactory(schema).newGroup()
+    (0 to 2).foreach(i => group.add(i, i))
+    ParquetRecordDecoder.rowDecoder(schema)(group).toList shouldBe
+      List("a" -> CellValue.I32(2), "b" -> CellValue.I32(1))
   }
 end ParquetRecordDecoderTest

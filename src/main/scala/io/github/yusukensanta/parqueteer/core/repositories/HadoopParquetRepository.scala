@@ -204,7 +204,7 @@ class HadoopParquetRepository(
     def close(): Unit = onClose()
 
   // Opens a sequential read with parquet-mr's Group API, decoded like the
-  // parallel reader (ParquetRecordDecoder.decodeGroup).
+  // parallel reader (ParquetRecordDecoder.rowDecoder).
   private def openRowSource(
       hadoopPath: HadoopPath,
       hadoopConfig: Configuration,
@@ -226,9 +226,10 @@ class HadoopParquetRepository(
     val rows = Iterator
       .continually(reader.read())
       .takeWhile(_ != null)
-      .map(ParquetRecordDecoder.decodeGroup(_, requested))
+      .map(ParquetRecordDecoder.rowDecoder(requested))
     RowSource(
-      if filterOnly.isEmpty then rows else rows.map(_ -- filterOnly),
+      if filterOnly.isEmpty then rows
+      else rows.map(ParquetRecordDecoder.rowColumns(requested, filterOnly).project),
       () => reader.close()
     )
   end openRowSource

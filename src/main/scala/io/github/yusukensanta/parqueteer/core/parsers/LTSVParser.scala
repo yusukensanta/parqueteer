@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.parsers
 
-import io.github.yusukensanta.parqueteer.core.models.CellValue
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, RowColumns}
 import io.github.yusukensanta.parqueteer.core.util.Warnings
 
 object LTSVParser:
@@ -16,6 +16,7 @@ object LTSVParser:
     parseLines(content.linesIterator).toList
 
   def parseLines(lines: Iterator[String]): Iterator[Map[String, CellValue]] =
+    val rows = new RowColumns.Reusing
     lines.zipWithIndex
       .filter { case (line, _) => line.strip.nonEmpty }
       .map { case (line, lineIdx) =>
@@ -45,6 +46,7 @@ object LTSVParser:
             )
           lhm(label) = value
         }
-        scala.collection.immutable.ListMap.from(lhm)
+        rows.row(lhm.keysIterator.toArray, lhm.valuesIterator.toArray)
       }
+  end parseLines
 end LTSVParser
