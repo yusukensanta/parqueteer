@@ -128,16 +128,24 @@ class ParquetService(
       rowGroups = rowGroups
     )
 
+  /**
+   * The files a path stands for: itself, or the matches of a glob. A glob skips
+   * Parquet summary files, whose footer repeats the row groups of the data files
+   * next to them; one named without a glob is kept.
+   */
   def resolveGlob(path: String): Either[ParqueteerError, List[String]] =
     if !GlobDetector.hasGlobChars(path) then Right(List(path))
     else
       for
         location <- parseLocation(path)
         matches  <- repository.globStatus(location).toParqueteerError
-        paths    <-
-          if matches.isEmpty then Left(ParqueteerError.NoGlobMatch(path))
-          else Right(matches.map(_.path).sorted)
+        files = matches.map(_.path).filterNot(isSummaryFile).sorted
+        paths <- if files.isEmpty then Left(ParqueteerError.NoGlobMatch(path)) else Right(files)
       yield paths
+
+  private def isSummaryFile(path: String): Boolean =
+    val name = path.substring(path.lastIndexOf('/') + 1)
+    name == "_metadata" || name == "_common_metadata"
 
   def mergeFiles(
       inputPaths: List[String],
