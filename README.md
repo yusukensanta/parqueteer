@@ -73,11 +73,13 @@ parqueteer read data.parquet --filter "status IN ('active', 'pending')"
 parqueteer read data.parquet --filter "score BETWEEN 80 AND 100"
 parqueteer read data.parquet --filter "deleted_at IS NULL"
 parqueteer read data.parquet --filter "address.city = 'Tokyo'"  # nested column
+parqueteer read data.parquet --filter "name = 'O''Brien'"  # in single quotes, '' is a quote and a backslash is literal
 parqueteer read data.parquet --filter 'event_date >= "2026-01-01"'  # DATE/TIMESTAMP columns take ISO-8601
 parqueteer read data.parquet --filter 'ts BETWEEN "2026-01-01T00:00:00Z" AND "2026-02-01T00:00:00Z"'
 parqueteer read data.parquet --filter 'path LIKE "logs/2026/%"'  # % any run, _ one character; case-sensitive
 parqueteer read data.parquet --filter 'code NOT LIKE "A__-%"'    # NULL matches neither LIKE nor NOT LIKE
 parqueteer read data.parquet --filter 'label LIKE "100!%%" ESCAPE "!"'  # ESCAPE makes !% and !_ literal
+# Strings take single or double quotes; double quotes allow the escapes \" \\ \t \n \r
 # Numbers compare by value with INT, FLOAT, DOUBLE and DECIMAL columns; write score > 90.5 without quotes
 # A column the filter names must exist in every file read, or the read fails with exit 7
 # ("column 'x' not found in schema"). With --schema-mode union, a file without it stops the read.

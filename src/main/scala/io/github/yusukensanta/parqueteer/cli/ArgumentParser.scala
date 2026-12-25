@@ -180,7 +180,8 @@ object ArgumentParser:
             .valueName("<expr>")
             .action((x, c) => updateCmd[ReadCommand](c, _.copy(filter = Some(x))))
             .text(
-              "Filter expression for rows. >, >=, <, <= and BETWEEN also take double-quoted strings: " +
+              "Filter expression for rows. Strings take single or double quotes: 'it''s' or \"it's\"; " +
+                "a backslash is an escape only in double quotes. >, >=, <, <= and BETWEEN also take strings: " +
                 "ISO-8601 dates or timestamps on DATE/TIMESTAMP columns (a timestamp without an offset " +
                 "is read as UTC), plain strings on string columns. LIKE and NOT LIKE match string " +
                 "columns case-sensitively: % is any run of characters, _ exactly one; add ESCAPE \"!\" " +

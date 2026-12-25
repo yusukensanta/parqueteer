@@ -23,6 +23,7 @@ class FuzzTargetsTest extends AnyFlatSpec with Matchers:
     "\u0000\u0001\u00ff",
     "a=1,b=\"unterminated",
     "col = 'x' AND (NOT y > 3 OR z IN (1,2",
+    "a = 'it''s \\' OR b LIKE '%''",
     "id,name\n1,\"a\"\"b\"\n2",
     "k:v\tk2:v2\n:\t::",
     "1.5GB",
