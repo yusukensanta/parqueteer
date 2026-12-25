@@ -393,7 +393,7 @@ private[cli] object WriteCommands:
       maxRows: Option[Long],
       fileParallelism: Int
   ): Either[ParqueteerError, Long] =
-    service.checkSchemaCompatibility(inputPaths, schemaMode).flatMap { _ =>
+    service.checkSchemaCompatibility(inputPaths, schemaMode, fileParallelism).flatMap { _ =>
       withSafeTextOutput(service, outputPath, outFormat) { writer =>
         // Every closure shares one budget, so --limit applies to the
         // concatenated output, the same semantics ParquetService.streamAllFiles

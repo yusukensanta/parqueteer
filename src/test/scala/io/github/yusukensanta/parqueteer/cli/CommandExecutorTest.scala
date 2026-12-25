@@ -356,6 +356,31 @@ class CommandExecutorTest extends CliTestSupport:
     written.trim.linesIterator.length shouldBe 2 // 1 row per matched file, 2 files
   }
 
+  it should "pass --file-parallelism to the schema reads of read, convert and merge" in {
+    val tmpOut = java.nio.file.Files.createTempFile("parqueteer_schema_reads_", ".ndjson")
+    java.nio.file.Files.delete(tmpOut)
+    tmpOut.toFile.deleteOnExit()
+    def run(command: Command): Int =
+      val repo = new FakeParquetRepository():
+        private val bothReading = new java.util.concurrent.CyclicBarrier(2)
+        override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
+          Success(List(LocalPath("/data/a.parquet"), LocalPath("/data/b.parquet")))
+        override def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]] =
+          // Opens only when two schema reads are in progress at once.
+          Try(bothReading.await(20, java.util.concurrent.TimeUnit.SECONDS)).flatMap(_ =>
+            super.readSchemaFields(file)
+          )
+      CommandExecutor.execute(
+        command,
+        new ParquetService(repo),
+        GlobalOptions(quiet = true, fileParallelism = 2)
+      )
+    run(ReadCommand("/data/*.parquet")) shouldBe 0
+    run(ConvertCommand("/data/*.parquet", tmpOut.toString)) shouldBe 0
+    run(ConvertCommand("/data/*.parquet", "/out.parquet")) shouldBe 0
+    run(MergeCommand(List("/data/*.parquet"), "s3://b/o.parquet")) shouldBe 0
+  }
+
   it should "reject a glob matching files with different extensions" in {
     val repo = new FakeParquetRepository():
       override def globStatus(location: StorageLocation): Try[List[StorageLocation]] =
