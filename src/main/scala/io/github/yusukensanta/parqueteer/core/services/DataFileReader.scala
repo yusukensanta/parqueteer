@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.services
 
-import io.github.yusukensanta.parqueteer.core.models.{CellValue, InputFormat}
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, InputFormat, RowColumns}
 import io.github.yusukensanta.parqueteer.core.parsers.{CsvParser, LTSVParser, TypeInferrer}
 import io.github.yusukensanta.parqueteer.core.util.RowLimiter
 import scala.util.{Failure, Try, Using}
@@ -179,8 +179,10 @@ private[services] object DataFileReader:
       case Right(json) =>
         json.asArray match
           case Some(array) =>
+            val rows = new RowColumns.Reusing
             array.toList.map { elem =>
               jsonObjectToRow(
+                rows,
                 elem,
                 s"Each element of the JSON array must be an object, got: ${truncate(elem.noSpaces)}"
               )
@@ -199,6 +201,7 @@ private[services] object DataFileReader:
       lines: Iterator[String]
   ): Iterator[Map[String, CellValue]] =
     import io.circe.parser.*
+    val rows = new RowColumns.Reusing
     lines
       .map(_.trim)
       .filter(_.nonEmpty)
@@ -210,21 +213,19 @@ private[services] object DataFileReader:
             )
           case Right(json) =>
             jsonObjectToRow(
+              rows,
               json,
               s"Each NDJSON line must be a JSON object, got: ${truncate(json.noSpaces)}"
             )
       }
 
   private def jsonObjectToRow(
+      rows: RowColumns.Reusing,
       json: io.circe.Json,
       notAnObjectMessage: => String
   ): Map[String, CellValue] =
-    scala.collection.immutable.ListMap.from(
-      json.asObject
-        .getOrElse(throw new IllegalArgumentException(notAnObjectMessage))
-        .toIterable
-        .map { case (k, v) => k -> coerceJsonValue(v) }
-    )
+    val obj = json.asObject.getOrElse(throw new IllegalArgumentException(notAnObjectMessage))
+    rows.row(obj.keys.toArray, obj.values.iterator.map(coerceJsonValue).toArray)
 
   def parseCsvContent(
       content: String

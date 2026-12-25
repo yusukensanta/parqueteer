@@ -22,7 +22,6 @@ private[services] class MergeOperations(
     abortOnReadError,
     buildExplicitSchema,
     handleStreamWriteResult,
-    projectRow,
     refuseExistingOutput
   }
 
@@ -139,9 +138,8 @@ private[services] class MergeOperations(
       fileParallelism: Int
   ): Either[ParqueteerError, Long] =
     import plan.{inputLocations, outputLocation, schema}
-    val fieldNames                    = schema.columns.map(_.name).toArray
-    val nameToIndex: Map[String, Int] = fieldNames.zipWithIndex.toMap
-    val writeResult                   = repository
+    val columns     = new RowColumns(schema.columns.map(_.name).toArray)
+    val writeResult = repository
       .writeContentStream(outputLocation, schema, writeConfig) { write =>
         // Up to `fileParallelism` input files are fetched concurrently
         // ahead of `write`, each buffered through a bounded queue — see
@@ -153,9 +151,7 @@ private[services] class MergeOperations(
         ) { case ((loc, i), sink) =>
           onProgress(i + 1, inputLocations.size, inputPaths(i))
           repository
-            .streamContent(ParquetFile(loc), ReadConfig())(row =>
-              sink(projectRow(row, fieldNames, nameToIndex))
-            )
+            .streamContent(ParquetFile(loc), ReadConfig())(row => sink(columns.project(row)))
             .toEither
         }(write)
         abortOnReadError(pipelineResult.toTry)

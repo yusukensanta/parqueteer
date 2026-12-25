@@ -20,7 +20,6 @@ private[services] class RawToParquetWriter(
     abortOnReadError,
     buildExplicitSchema,
     handleStreamWriteResult,
-    projectRow,
     refuseExistingOutput
   }
 
@@ -331,8 +330,7 @@ private[services] class RawToParquetWriter(
           .flatMap(SchemaReconciler.reconcile(_, paths, schemaMode))
           .map(buildExplicitSchema(_, writeConfig.compressionType.codecName))
       }
-      fieldNames  = writeSchema.columns.map(_.name).toArray
-      nameToIndex = fieldNames.zipWithIndex.toMap
+      columns     = new RowColumns(writeSchema.columns.map(_.name).toArray)
       writeResult = repository.writeContentStream(outputLocation, writeSchema, writeConfig) {
         write =>
           // See RowPipeline: up to fileParallelism input files are fetched
@@ -347,7 +345,7 @@ private[services] class RawToParquetWriter(
                   rows.foreach { row =>
                     sink(
                       if explicitSchema.isDefined then row
-                      else projectRow(row, fieldNames, nameToIndex)
+                      else columns.project(row)
                     )
                     n += 1
                   }

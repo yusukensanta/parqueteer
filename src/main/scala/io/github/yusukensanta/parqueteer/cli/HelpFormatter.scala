@@ -262,7 +262,7 @@ ${optionsSection("stats")}
        |--extended adds the rarely needed footer fields: per-chunk page counts by
        |encoding, size statistics, distinct count, min/max exactness, bloom filter and
        |index regions; per row group the ordinal, offsets and sorting columns; and the
-       |column orders and encryption algorithm. It re-reads the footer once more.
+       |column orders and encryption algorithm.
 
 --index and --pages read beyond the footer (no data is decoded): --index shows each
 column chunk's column index and offset index per page (null page, null count,

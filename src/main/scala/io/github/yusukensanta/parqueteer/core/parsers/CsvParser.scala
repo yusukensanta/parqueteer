@@ -1,6 +1,6 @@
 package io.github.yusukensanta.parqueteer.core.parsers
 
-import io.github.yusukensanta.parqueteer.core.models.CellValue
+import io.github.yusukensanta.parqueteer.core.models.{CellValue, RowColumns}
 import io.github.yusukensanta.parqueteer.core.util.Warnings
 
 object CsvParser:
@@ -24,6 +24,7 @@ object CsvParser:
     else
       val headers = records.next()
       requireUniqueHeaders(headers)
+      val columns             = new RowColumns(headers)
       var trailingCommaWarned = false
       var rowNum              = 1
       records.map { values =>
@@ -41,11 +42,7 @@ object CsvParser:
           throw new IllegalArgumentException(
             s"Row $rowNum has ${normalized.length} fields, expected ${headers.length}"
           )
-        scala.collection.immutable.ListMap.from(
-          headers.zip(normalized).map { case (h, v) =>
-            h -> TypeInferrer.inferCsvValue(v)
-          }
-        )
+        columns.row(normalized.map(TypeInferrer.inferCsvValue))
       }
 
   /**

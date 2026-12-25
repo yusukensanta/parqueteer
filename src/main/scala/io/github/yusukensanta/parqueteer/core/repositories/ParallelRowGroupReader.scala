@@ -121,7 +121,10 @@ private[repositories] object ParallelRowGroupReader:
         val hasMore =
           config.maxRows.exists(limit => limit < Int.MaxValue && rows.sizeIs > limit.toInt)
         val limited = RowLimiter.limitList(rows, config.maxRows)
-        (if filterOnly.isEmpty then limited else limited.map(_ -- filterOnly), hasMore)
+        val kept    =
+          if filterOnly.isEmpty then limited
+          else limited.map(ParquetRecordDecoder.rowColumns(requestedSchema, filterOnly).project)
+        (kept, hasMore)
     end match
   end read
 

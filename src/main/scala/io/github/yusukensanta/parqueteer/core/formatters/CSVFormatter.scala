@@ -46,9 +46,8 @@ class CSVFormatter extends OutputFormatter:
   ): String =
     if content.rows.isEmpty then ""
     else
-      val rows        = content.rows
-      val columns     = extractColumns(rows, schema)
-      val columnIndex = OutputFormatter.indexColumns(columns)
+      val rows    = content.rows
+      val columns = extractColumns(rows, schema)
 
       val sb = new StringBuilder()
 
@@ -57,7 +56,7 @@ class CSVFormatter extends OutputFormatter:
       sb.append(Newline)
 
       rows.foreach { row =>
-        val cells  = OutputFormatter.projectRow(row, columnIndex, columns.length)
+        val cells  = OutputFormatter.projectRow(row, columns)
         val values = cells.iterator.map {
           case null | CellValue.Null => ""
           case v                     => v.safeDisplay

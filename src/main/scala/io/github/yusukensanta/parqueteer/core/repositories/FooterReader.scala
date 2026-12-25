@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.core.repositories
 import io.github.yusukensanta.parqueteer.core.models.{ColumnInfo, ParquetSchema}
 import org.apache.parquet.hadoop.metadata.{BlockMetaData, ParquetMetadata}
 import org.apache.parquet.io.SeekableInputStream
+import org.apache.parquet.format.{FileMetaData, RowGroup, Util}
 import org.apache.parquet.format.converter.ParquetMetadataConverter
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.LogicalTypeAnnotation.*
@@ -18,13 +19,19 @@ import scala.util.Using
  * `blocks` were derived from — kept so callers that need to open a
  * ParquetFileReader (e.g. the parallel reader) can pass it in directly instead
  * of triggering another footer read+parse per row group.
+ *
+ * `raw` is the thrift footer `metadata` was built from. It has the fields that
+ * parquet-java's metadata objects drop (column orders, sorting columns, distinct
+ * count, min/max exactness, encryption algorithm). It takes more memory than
+ * `metadata` itself, so a cached footer does not have it.
  */
 final private[repositories] case class FooterInfo(
     schema: MessageType,
     blocks: List[BlockMetaData],
     version: String,
     createdBy: String,
-    metadata: ParquetMetadata
+    metadata: ParquetMetadata,
+    raw: Option[FileMetaData]
 )
 
 private[repositories] object FooterReader:
@@ -69,44 +76,36 @@ private[repositories] object FooterReader:
 
   /** Reads and parses the footer from an open stream (which is closed afterwards). */
   def readFooterInfo(stream: SeekableInputStream, fileLen: Long): FooterInfo =
-    val footerBytes          = readFooterBytes(stream, fileLen)
-    val (version, createdBy) = parseRawMeta(footerBytes)
-    val meta                 = parseFooter(footerBytes)
+    val raw  = readRawFileMetaData(stream, fileLen)
+    val meta = toParquetMetadata(raw)
     FooterInfo(
-      meta.getFileMetaData.getSchema,
-      meta.getBlocks.asScala.toList,
-      version,
-      createdBy,
-      meta
+      schema = meta.getFileMetaData.getSchema,
+      blocks = meta.getBlocks.asScala.toList,
+      version = if raw.version == 2 then "2.0" else "1.0",
+      createdBy = Option(raw.created_by).getOrElse(""),
+      metadata = meta,
+      raw = Some(raw)
     )
+
+  /** The raw thrift footer. The stream is closed afterwards. */
+  def readRawFileMetaData(stream: SeekableInputStream, fileLen: Long): FileMetaData =
+    Util.readFileMetaData(new ByteArrayInputStream(readFooterBytes(stream, fileLen)))
 
   /**
-   * The raw thrift footer, for fields parquet-java's metadata objects drop
-   * (column orders, sorting columns, distinct count, min/max exactness,
-   * encryption algorithm). The stream is closed afterwards.
+   * What ParquetMetadataConverter.readParquetMetadata returns for a footer read
+   * without a row group filter or decryption keys, from the parsed footer. The
+   * converter takes the row index offsets as an argument, so they are summed up
+   * here as it does itself; without them every offset would be -1.
    */
-  def readRawFileMetaData(
-      stream: SeekableInputStream,
-      fileLen: Long
-  ): org.apache.parquet.format.FileMetaData =
-    org.apache.parquet.format.Util.readFileMetaData(
-      new ByteArrayInputStream(readFooterBytes(stream, fileLen))
-    )
-
-  def parseFooter(footerBytes: Array[Byte]): ParquetMetadata =
-    metadataConverter.readParquetMetadata(
-      new ByteArrayInputStream(footerBytes),
-      ParquetMetadataConverter.NO_FILTER
-    )
-
-  def parseRawMeta(footerBytes: Array[Byte]): (String, String) =
-    val raw = org.apache.parquet.format.Util.readFileMetaData(
-      new ByteArrayInputStream(footerBytes)
-    )
-    (
-      if raw.version == 2 then "2.0" else "1.0",
-      Option(raw.created_by).getOrElse("")
-    )
+  def toParquetMetadata(raw: FileMetaData): ParquetMetadata =
+    val rowIndexOffsets = new java.util.HashMap[RowGroup, java.lang.Long]()
+    Option(raw.getRow_groups).foreach { rowGroups =>
+      rowGroups.asScala.foldLeft(0L) { (offset, rowGroup) =>
+        rowIndexOffsets.put(rowGroup, offset)
+        offset + rowGroup.getNum_rows
+      }
+    }
+    metadataConverter.fromParquetMetadata(raw, null, false, rowIndexOffsets)
 
   def buildParquetSchema(
       msgSchema: MessageType,

@@ -37,7 +37,8 @@ class HadoopParquetRepository(
   private val configProvider = new HadoopConfigProvider(profile, region, s3EndpointUrl)
 
   // Caches the parsed footer per file path for the lifetime of this repository
-  // instance. Bounded so large multi-file merges don't grow it unboundedly.
+  // instance. Bounded so large multi-file merges don't grow it unboundedly, and
+  // without the raw thrift footer, which would more than double its memory.
   private val footerCache = new LruCache[String, FooterInfo](FooterCacheMaxSize)
 
   override def cacheStats(): ParquetRepository.CacheStats =
@@ -88,25 +89,30 @@ class HadoopParquetRepository(
   private[repositories] def openInputFile(
       location: StorageLocation,
       path: HadoopPath,
-      conf: Configuration
+      conf: Configuration,
+      knownStatus: Option[FileStatus] = None
   ): InputFile = location match
     case LocalPath(p) => new LocalInputFile(Paths.get(p))
-    case _            => HadoopInputFile.fromPath(path, conf)
+    case _            =>
+      knownStatus.fold(HadoopInputFile.fromPath(path, conf))(HadoopInputFile.fromStatus(_, conf))
 
   // Cache-aware footer fetch: 0 cloud ops on hit, at most 1 stat + 1 stream on
-  // miss (0 stats when the caller already knows the FileStatus).
+  // miss (0 stats when the caller already knows the FileStatus). The cache has no
+  // raw footers, so `withRaw` always reads the file.
   private def getFooter(
       location: StorageLocation,
       path: HadoopPath,
       conf: Configuration,
-      knownStatus: Option[FileStatus] = None
+      knownStatus: Option[FileStatus] = None,
+      withRaw: Boolean = false
   ): FooterInfo =
     val key = path.toString
-    footerCache.get(key).getOrElse {
+    footerCache.get(key).filterNot(_ => withRaw).getOrElse {
       val (stream, fileLen) = openFooterStream(location, path, conf, knownStatus)
       val footer            = FooterReader.readFooterInfo(stream, fileLen)
-      footerCache.put(key, footer)
-      footer
+      val withoutRaw        = footer.copy(raw = None)
+      footerCache.put(key, withoutRaw)
+      if withRaw then footer else withoutRaw
     }
 
   // ── Public API ────────────────────────────────────────────────────────────
@@ -204,7 +210,7 @@ class HadoopParquetRepository(
     def close(): Unit = onClose()
 
   // Opens a sequential read with parquet-mr's Group API, decoded like the
-  // parallel reader (ParquetRecordDecoder.decodeGroup).
+  // parallel reader (ParquetRecordDecoder.rowDecoder).
   private def openRowSource(
       hadoopPath: HadoopPath,
       hadoopConfig: Configuration,
@@ -226,9 +232,10 @@ class HadoopParquetRepository(
     val rows = Iterator
       .continually(reader.read())
       .takeWhile(_ != null)
-      .map(ParquetRecordDecoder.decodeGroup(_, requested))
+      .map(ParquetRecordDecoder.rowDecoder(requested))
     RowSource(
-      if filterOnly.isEmpty then rows else rows.map(_ -- filterOnly),
+      if filterOnly.isEmpty then rows
+      else rows.map(ParquetRecordDecoder.rowColumns(requested, filterOnly).project),
       () => reader.close()
     )
   end openRowSource
@@ -284,7 +291,7 @@ class HadoopParquetRepository(
         val path                                   = new HadoopPath(file.location.path)
         val (fileSize, modTimeMillis, knownStatus) =
           fileSizeAndMTime(file.location, path, hadoopConfig)
-        val FooterInfo(msgSchema, blocks, version, createdBy, _) =
+        val FooterInfo(msgSchema, blocks, version, createdBy, _, _) =
           getFooter(file.location, path, hadoopConfig, knownStatus)
         val ratio        = calculateCompressionRatio(blocks)
         val parsedSchema = FooterReader.buildParquetSchema(msgSchema, blocks)
@@ -628,21 +635,17 @@ class HadoopParquetRepository(
         val path                                   = new HadoopPath(file.location.path)
         val (fileSize, modTimeMillis, knownStatus) =
           fileSizeAndMTime(file.location, path, hadoopConfig)
-        val footer = getFooter(file.location, path, hadoopConfig, knownStatus)
-        // parquet-java's footer objects drop some thrift fields, so the extended
-        // view re-reads the raw footer (the cached one is already parsed).
-        val raw = Option.when(options.extended) {
-          val (stream, len) = openFooterStream(file.location, path, hadoopConfig, knownStatus)
-          FooterReader.readRawFileMetaData(stream, len)
-        }
+        val footer =
+          getFooter(file.location, path, hadoopConfig, knownStatus, withRaw = options.extended)
         val report = MetadataReader.build(
           footer,
           fileSize,
           Some(java.time.Instant.ofEpochMilli(modTimeMillis)),
-          raw
+          footer.raw
         )
         if options.needsFileReader then
-          withPageDetail(report, footer, openInputFile(file.location, path, hadoopConfig), options)
+          val inputFile = openInputFile(file.location, path, hadoopConfig, knownStatus)
+          withPageDetail(report, footer, inputFile, options)
         else report
       }
     }
