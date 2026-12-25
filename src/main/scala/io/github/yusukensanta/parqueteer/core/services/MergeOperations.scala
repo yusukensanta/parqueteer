@@ -44,7 +44,7 @@ private[services] class MergeOperations(
     else
       for
         inputLocations <- parseLocations(inputPaths)
-        schemas        <- readAllSchemas(inputLocations)
+        schemas        <- readAllSchemas(inputLocations, fileParallelism)
         mergedFields   <- SchemaReconciler.reconcile(schemas, inputPaths, schemaMode)
         outputLocation <- parseLocation(outputPath)
         _              <- refuseExistingOutput(outputLocation)
@@ -61,22 +61,25 @@ private[services] class MergeOperations(
 
   def checkSchemaCompatibility(
       paths: List[String],
-      schemaMode: SchemaMode
+      schemaMode: SchemaMode,
+      fileParallelism: Int = 1
   ): Either[ParqueteerError, Unit] =
     for
       locations <- parseLocations(paths)
-      schemas   <- readAllSchemas(locations)
+      schemas   <- readAllSchemas(locations, fileParallelism)
       _         <- SchemaReconciler.reconcile(schemas, paths, schemaMode)
     yield ()
 
   /**
-   * Read the field-summary schema for each input file, preserving order. Stops
-   * on the first read failure.
+   * Read the field-summary schema for each input file, up to
+   * `fileParallelism` at once, preserving order. Stops on a read failure and
+   * returns the first one in input order.
    */
   private def readAllSchemas(
-      locations: Vector[StorageLocation]
+      locations: Vector[StorageLocation],
+      fileParallelism: Int
   ): Either[ParqueteerError, Vector[List[FieldSummary]]] =
-    Eithers.traverse(locations)(loc =>
+    Eithers.traverseBounded(locations, fileParallelism, "parqueteer-schema-read")(loc =>
       repository.readSchemaFields(ParquetFile(loc)).toParqueteerError
     )
 
@@ -129,7 +132,7 @@ private[services] class MergeOperations(
           abortOnReadError(pipelineResult.toTry)
         }
 
-      handleStreamWriteResult(outputLocation, writeResult)
+      handleStreamWriteResult(writeResult)
     end if
 
   end streamMerge
@@ -167,6 +170,6 @@ private[services] class MergeOperations(
           )(write)
         abortOnReadError(readResult)
       }
-      count <- handleStreamWriteResult(outputLocation, writeResult)
+      count <- handleStreamWriteResult(writeResult)
     yield count
 end MergeOperations

@@ -150,9 +150,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
   "CliOutputFormatter.formatInfoJson" should "return empty JSON object when metadata is absent" in {
     val file   = makeParquetFile()
     val result = CliOutputFormatter.formatInfoJson(file)
-    val json   = parse(result).toOption
-    json shouldBe defined
-    json.get.asObject.get.isEmpty shouldBe true
+    result.asObject.get.isEmpty shouldBe true
   }
 
   it should "include all metadata fields when present" in {
@@ -167,7 +165,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     )
     val file   = makeParquetFile(metadata = Some(meta))
     val result = CliOutputFormatter.formatInfoJson(file)
-    val json   = parse(result).toOption.get.asObject.get
+    val json   = result.asObject.get
 
     json("fileSize").get.asNumber.get.toLong.get shouldBe 2048L
     json("version").get.asString.get shouldBe "2.6"
@@ -180,7 +178,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val meta   = makeMetadata()
     val file   = makeParquetFile(metadata = Some(meta))
     val result = CliOutputFormatter.formatInfoJson(file)
-    val json   = parse(result).toOption.get.asObject.get
+    val json   = result.asObject.get
 
     json("createdAt").get.isNull shouldBe true
     json("modifiedAt").get.isNull shouldBe true
@@ -192,7 +190,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val meta   = makeMetadata()
     val file   = makeParquetFile(metadata = Some(meta))
     val result = CliOutputFormatter.formatInfoJson(file, verbose = false)
-    val json   = parse(result).toOption.get.asObject.get
+    val json   = result.asObject.get
     json.contains("rowGroupDetails") shouldBe false
   }
 
@@ -218,7 +216,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
       rowGroups = rgs
     )
     val result = CliOutputFormatter.formatInfoJson(file, verbose = true)
-    val json   = parse(result).toOption.get.asObject.get
+    val json   = result.asObject.get
     val arr    = json("rowGroupDetails").get.asArray.get
     arr.length shouldBe 2
     arr(0).asObject.get("rowCount").get.asNumber.get.toLong.get shouldBe 1000L
@@ -259,8 +257,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
   "CliOutputFormatter.formatSchemaJson" should "return empty JSON object when schema is absent" in {
     val file   = makeParquetFile()
     val result = CliOutputFormatter.formatSchemaJson(file)
-    val json   = parse(result).toOption.get
-    json.asObject.get.isEmpty shouldBe true
+    result.asObject.get.isEmpty shouldBe true
   }
 
   it should "include totalRowCount, rowGroupCount, and columns array" in {
@@ -273,7 +270,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val schema = makeSchema(List(col), totalRowCount = 200L, rowGroupCount = 3L)
     val file   = makeParquetFile(schema = Some(schema))
     val result = CliOutputFormatter.formatSchemaJson(file)
-    val json   = parse(result).toOption.get.asObject.get
+    val json   = result.asObject.get
 
     json("totalRowCount").get.asNumber.get.toLong.get shouldBe 200L
     json("rowGroupCount").get.asNumber.get.toLong.get shouldBe 3L
@@ -293,7 +290,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val schema = makeSchema(List(col))
     val file   = makeParquetFile(schema = Some(schema))
     val result = CliOutputFormatter.formatSchemaJson(file)
-    val c0     = parse(result).toOption.get.asObject
+    val c0     = result.asObject
       .get("columns")
       .get
       .asArray
@@ -313,7 +310,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     )
     val file   = makeParquetFile(schema = Some(makeSchema(cols)))
     val result = CliOutputFormatter.formatSchemaJson(file)
-    val arr    = parse(result).toOption.get.asObject.get("columns").get.asArray.get
+    val arr    = result.asObject.get("columns").get.asArray.get
     arr.length shouldBe 2
     arr(1).asObject.get("optional").get.asBoolean.get shouldBe true
   }
@@ -377,7 +374,7 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     )
     val stats = makeStats(List(col), totalRows = 99L, rowGroupCount = 2L)
     val json  =
-      parse(CliOutputFormatter.formatStatsJson(stats)).toOption.get.asObject.get
+      CliOutputFormatter.formatStatsJson(stats).asObject.get
 
     json("totalRows").get.asNumber.get.toLong.get shouldBe 99L
     json("rowGroupCount").get.asNumber.get.toLong.get shouldBe 2L
@@ -395,15 +392,10 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
     val col   = makeColumnStats("x", minValue = None, maxValue = None)
     val stats = makeStats(List(col))
     val json  =
-      parse(CliOutputFormatter.formatStatsJson(stats)).toOption.get.asObject.get
+      CliOutputFormatter.formatStatsJson(stats).asObject.get
     val c0 = json("columns").get.asArray.get(0).asObject.get
     c0("minValue").get.isNull shouldBe true
     c0("maxValue").get.isNull shouldBe true
-  }
-
-  it should "return valid JSON string" in {
-    val stats = makeStats(Nil)
-    parse(CliOutputFormatter.formatStatsJson(stats)).isRight shouldBe true
   }
 
   // ─── formatSchemaDiffTable ──────────────────────────────────────────────────
@@ -618,13 +610,13 @@ class CliOutputFormatterTest extends AnyFlatSpec with Matchers:
 
   "CliOutputFormatter.formatCountJson" should "emit count field as integer" in {
     val result = CliOutputFormatter.formatCountJson(42L)
-    val obj    = parse(result).toOption.get.asObject.get
+    val obj    = result.asObject.get
     obj("count").get.asNumber.get.toLong.get shouldBe 42L
   }
 
   it should "handle zero rows" in {
     val result = CliOutputFormatter.formatCountJson(0L)
-    val obj    = parse(result).toOption.get.asObject.get
+    val obj    = result.asObject.get
     obj("count").get.asNumber.get.toLong.get shouldBe 0L
   }
 

@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.core.cloud
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.github.yusukensanta.parqueteer.core.repositories.HadoopParquetRepository
+import io.github.yusukensanta.parqueteer.core.repositories.{HadoopParquetRepository, OutputCommit}
 import org.scalatest.{BeforeAndAfterAll, Tag}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -16,8 +16,10 @@ import software.amazon.awssdk.services.s3.model.{
   DeleteBucketRequest,
   DeleteObjectRequest,
   GetObjectRequest,
-  ListObjectsV2Request
+  ListObjectsV2Request,
+  PutObjectRequest
 }
+import software.amazon.awssdk.core.sync.RequestBody
 import java.net.URI
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
@@ -306,5 +308,94 @@ class S3IntegrationTest extends AnyFlatSpec with Matchers with BeforeAndAfterAll
       .convert(service, s"s3://$testBucket/cli/missing.parquet", s"s3://$testBucket/cli/failed.csv")
       .isLeft shouldBe true
     keyExists("cli/failed.csv") shouldBe false
+  }
+
+  // ── Another writer creates the output while this run is writing (#652) ──
+
+  private val theirs = "written by someone else"
+
+  private def putTheirs(key: String): Unit =
+    val _ = s3Client.putObject(
+      PutObjectRequest.builder().bucket(testBucket).key(key).build(),
+      RequestBody.fromString(theirs)
+    )
+
+  "A parquet write that loses the race for its S3 key" should "return OutputExists and keep the other object (merge)" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val a = S3Location(testBucket, "race/a.parquet")
+    val b = S3Location(testBucket, "race/b.parquet")
+    assertSuccess(repo.writeContent(a, sampleData, None), "write a")
+    assertSuccess(repo.writeContent(b, sampleData, None), "write b")
+    val outKey = "race/merged.parquet"
+    val out    = S3Location(testBucket, outKey)
+
+    val result = new ParquetService(repo).mergeFiles(
+      List(a.path, b.path),
+      out.path,
+      WriteConfig(),
+      SchemaMode.Strict,
+      // Runs after the existence check, once the output is open.
+      onProgress = (i, _, _) => if i == 1 then putTheirs(outKey)
+    )
+    result shouldBe Left(ParqueteerError.OutputExists(out.path))
+    readObject(outKey) shouldBe theirs
+  }
+
+  it should "keep the other object when the write itself fails" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val outKey = "race/failed.parquet"
+    val out    = S3Location(testBucket, outKey)
+    val schema = assertSuccess(repo.inferSchemaFromRows(sampleData.iterator), "infer")
+
+    val result = repo.writeContentStream(out, schema, WriteConfig()) { write =>
+      sampleData.foreach(write)
+      putTheirs(outKey)
+      throw new java.io.IOException("read failed midway")
+    }
+    result.failed.get.getMessage shouldBe "read failed midway"
+    readObject(outKey) shouldBe theirs
+  }
+
+  it should "leave no object behind when the write fails" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val outKey = "race/partial.parquet"
+    val schema = assertSuccess(repo.inferSchemaFromRows(sampleData.iterator), "infer")
+    repo
+      .writeContentStream(S3Location(testBucket, outKey), schema, WriteConfig()) { write =>
+        sampleData.foreach(write)
+        throw new java.io.IOException("read failed midway")
+      }
+      .isFailure shouldBe true
+    keyExists(outKey) shouldBe false
+  }
+
+  "PARQUETEER_S3_CONDITIONAL_CREATE=false" should "restore the unconditional upload" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val outKey  = "race/unconditional.txt"
+    val out     = S3Location(testBucket, outKey)
+    val manager = new S3CredentialManager():
+      override def env(name: String): Option[String] =
+        if name == S3CredentialManager.ConditionalCreateVar then Some("false") else super.env(name)
+    val conf = manager.configureHadoop(out).get
+    // The other tests' file system for this bucket is cached, with conditional creates on.
+    conf.setBoolean("fs.s3a.impl.disable.cache", true)
+    val stream = OutputCommit.createNew(out, conf)
+    stream.write("mine".getBytes("UTF-8"))
+    putTheirs(outKey)
+    stream.close()
+    readObject(outKey) shouldBe "mine"
+  }
+
+  "A text write that loses the race for its S3 key" should "return OutputExists and keep the other object" taggedAs S3IntegrationTest in {
+    assumeS3Available()
+    val outKey  = "race/out.csv"
+    val outPath = S3Location(testBucket, outKey).path
+    val result  = new ParquetService(repo).writeTextOutput(outPath) { os =>
+      os.write("mine\n".getBytes("UTF-8"))
+      putTheirs(outKey)
+      Right(1L)
+    }
+    result shouldBe Left(ParqueteerError.OutputExists(outPath))
+    readObject(outKey) shouldBe theirs
   }
 end S3IntegrationTest

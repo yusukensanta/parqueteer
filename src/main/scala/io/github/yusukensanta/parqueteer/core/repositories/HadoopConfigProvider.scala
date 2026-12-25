@@ -79,11 +79,18 @@ private[repositories] class HadoopConfigProvider(
       .nextOption()
 
   private def configFor(location: StorageLocation): Try[Configuration] =
+    // INVARIANT: a cached Configuration must never be mutated. Callers always
+    // get a shallow copy; mutating the cached original while another thread
+    // copies it is not thread-safe.
+    cachedConfigFor(location).map(new Configuration(_))
+
+  // Synchronized so that threads asking for the same location at once build its
+  // Configuration, and print any warning that comes with it, only once.
+  private def cachedConfigFor(location: StorageLocation): Try[Configuration] = synchronized {
     val key = cacheKey(location)
     cache.get(key) match
-      case Some(cfg) =>
-        Success(new Configuration(cfg))
-      case None =>
+      case Some(cfg) => Success(cfg)
+      case None      =>
         val effectiveLocation = (location, region) match
           case (s3: S3Location, Some(r)) => s3.copy(region = Some(r))
           case _                         => location
@@ -102,11 +109,9 @@ private[repositories] class HadoopConfigProvider(
                 )
             }
           case None => Success(HadoopConfigProvider.baseConfiguration(effectiveLocation))
-        // INVARIANT: cached Configuration must never be mutated after this put.
-        // Callers always get a shallow copy (new Configuration(cfg)); mutating the
-        // cached original while another thread copies it is not thread-safe.
         result.foreach(cfg => cache.put(key, cfg))
-        result.map(new Configuration(_))
+        result
+  }
 
   private def cacheKey(location: StorageLocation): String =
     location match

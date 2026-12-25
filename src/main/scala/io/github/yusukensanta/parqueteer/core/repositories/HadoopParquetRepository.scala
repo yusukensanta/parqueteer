@@ -14,13 +14,10 @@ import org.apache.hadoop.fs.{FileStatus, FileSystem, Path as HadoopPath}
 import org.apache.parquet.hadoop.{ParquetFileReader, ParquetReader as HadoopParquetReader}
 import org.apache.parquet.hadoop.api.{InitContext, ReadSupport}
 import org.apache.parquet.hadoop.example.GroupReadSupport
-import org.apache.parquet.hadoop.example.ExampleParquetWriter
 import org.apache.parquet.hadoop.metadata.{BlockMetaData, ColumnChunkMetaData}
 import org.apache.parquet.hadoop.util.{HadoopInputFile, HadoopStreams}
 import org.apache.parquet.io.{InputFile, LocalInputFile, SeekableInputStream}
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
-import org.apache.parquet.hadoop.ParquetWriter as HParquetWriter
-import org.apache.parquet.example.data.Group
 import org.apache.parquet.schema.{GroupType, LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.Type.Repetition
 import java.io.{FileNotFoundException, IOException}
@@ -349,30 +346,28 @@ class HadoopParquetRepository(
       }
     }
 
-  private def buildWriter(
-      parquetSchema: MessageType,
+  // Creates and commits the output, and cleans it up if the write fails; see
+  // NewParquetFile.
+  private def writeNewFile(
       location: StorageLocation,
+      parquetSchema: MessageType,
       hadoopConfig: Configuration,
       config: WriteConfig
-  ): HParquetWriter[Group] =
+  )(rows: (Map[String, CellValue] => Unit) => Unit): Unit =
     location match
       case LocalPath(p) =>
         val parent = Paths.get(p).getParent
         if parent != null then Files.createDirectories(parent)
       case _ =>
-
-    ExampleParquetWriter
-      .builder(new HadoopPath(location.path))
-      .withType(parquetSchema)
-      .withConf(hadoopConfig)
-      .withCompressionCodec(
-        ParquetWriteOps.convertCompressionType(config.compressionType)
-      )
-      .withRowGroupSize(config.rowGroupSize)
-      .withPageSize(config.pageSize)
-      .withDictionaryEncoding(config.enableDictionary)
-      .withValidation(true)
-      .build()
+    val factory = new SimpleGroupFactory(parquetSchema)
+    NewParquetFile.write(location, parquetSchema, hadoopConfig, config)(deleteFile(location)) {
+      write =>
+        rows { row =>
+          val group = factory.newGroup()
+          ParquetWriteOps.writeRowToGroup(group, row, parquetSchema)
+          write(group)
+        }
+    }
 
   def writeContent(
       location: StorageLocation,
@@ -393,16 +388,7 @@ class HadoopParquetRepository(
             // introduce new columns or wider types.
             ParquetSchemaBuilder.inferSchemaFromData(data)
 
-        Using.resource(
-          buildWriter(parquetSchema, location, hadoopConfig, config)
-        ) { w =>
-          val factory = new SimpleGroupFactory(parquetSchema)
-          data.foreach { row =>
-            val group = factory.newGroup()
-            ParquetWriteOps.writeRowToGroup(group, row, parquetSchema)
-            w.write(group)
-          }
-        }
+        writeNewFile(location, parquetSchema, hadoopConfig, config)(data.foreach)
       }
       footerCache.remove(cacheKey)
       result
@@ -420,20 +406,13 @@ class HadoopParquetRepository(
       val result   = Try {
         val parquetSchema = ParquetSchemaBuilder.buildMessageType(schema)
 
-        var count   = 0L
-        val factory = new SimpleGroupFactory(parquetSchema)
-        // Using preserves the feed exception as primary and adds close failure as suppressed,
-        // preventing writer.close() from masking the original feed exception.
-        scala.util
-          .Using(buildWriter(parquetSchema, location, hadoopConfig, config)) { w =>
-            feed { row =>
-              val group = factory.newGroup()
-              ParquetWriteOps.writeRowToGroup(group, row, parquetSchema)
-              w.write(group)
-              count += 1
-            }
+        var count = 0L
+        writeNewFile(location, parquetSchema, hadoopConfig, config) { write =>
+          feed { row =>
+            write(row)
+            count += 1
           }
-          .get
+        }
         count
       }
       footerCache.remove(cacheKey)
@@ -606,13 +585,9 @@ class HadoopParquetRepository(
           )
         }
       case _ =>
-        // The same FileSystem and Configuration as the parquet writer; create
-        // with overwrite = false refuses an existing object.
+        // The same FileSystem, Configuration and create as the parquet writer.
         withHadoopConfig(location) { hadoopConfig =>
-          Try {
-            val path = new HadoopPath(location.path)
-            path.getFileSystem(hadoopConfig).create(path, false)
-          }
+          Try(OutputCommit.createNew(location, hadoopConfig))
         }
 
   def readStats(file: ParquetFile): Try[FileStats] =

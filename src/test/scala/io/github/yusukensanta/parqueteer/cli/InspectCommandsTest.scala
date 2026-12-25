@@ -239,18 +239,15 @@ class InspectCommandsTest extends CliTestSupport:
     java.nio.file.Files.writeString(f, json)
     f.toString
 
-  private def captureStdout[A](block: => A): (A, String) =
-    val out    = new ByteArrayOutputStream()
-    val result = Console.withOut(new PrintStream(out))(block)
-    (result, out.toString("UTF-8"))
-
   private val matchingContract =
     """{"columns": [{"name": "id", "dataType": "INT64", "optional": false}]}"""
 
   "executeValidate --expect-schema" should "accept the contract that `schema --format json` produces" in {
-    val schemaJson = CliOutputFormatter.formatSchemaJson(
-      ParquetFile(LocalPath("/tmp/test.parquet"), schema = Some(defaultSchema))
-    )
+    val schemaJson = CliOutputFormatter
+      .formatSchemaJson(
+        ParquetFile(LocalPath("/tmp/test.parquet"), schema = Some(defaultSchema))
+      )
+      .spaces2
     val (code, out) = captureStdout {
       InspectCommands.executeValidate(
         newService(),

@@ -7,6 +7,7 @@ import org.apache.hadoop.conf.Configuration
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import java.nio.file.AccessDeniedException
+import java.util.concurrent.{CyclicBarrier, Executors}
 import scala.util.{Failure, Success}
 
 class HadoopConfigProviderTest extends AnyFlatSpec with Matchers:
@@ -35,6 +36,25 @@ class HadoopConfigProviderTest extends AnyFlatSpec with Matchers:
     p.withConfig(LocalPath("/tmp/a.parquet"))(_ => Success(()))
     p.withConfig(LocalPath("/tmp/b.parquet"))(_ => Success(()))
     (p.hits, p.misses) shouldBe (1L, 1L)
+  }
+
+  it should "build the Configuration once when several threads ask for it first" in {
+    // Building it can print a warning (AWS_ENDPOINT_URL without a scheme),
+    // which concurrent misses would repeat.
+    val threads = 8
+    val pool    = Executors.newFixedThreadPool(threads)
+    try
+      (1 to 50).foreach { _ =>
+        val p     = provider()
+        val start = new CyclicBarrier(threads)
+        val calls = List.fill(threads)(pool.submit { () =>
+          start.await()
+          p.withConfig(S3Location("bucket", "x.parquet"))(_ => Success(()))
+        })
+        calls.foreach(_.get() shouldBe Success(()))
+        (p.hits, p.misses) shouldBe (threads - 1L, 1L)
+      }
+    finally pool.shutdownNow()
   }
 
   it should "hand out an independent copy so a caller's mutation does not leak into the cache" in {

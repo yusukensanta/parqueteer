@@ -307,6 +307,55 @@ class RowStreamWriterTest extends AnyFlatSpec with Matchers:
     out should include("extra")
   }
 
+  // ── Sampled formats: exact output across the end of the sample window ─────────
+  // The widths and columns are fixed by the first 50 rows: a later row is
+  // truncated to them, and a column it adds is dropped with a warning.
+
+  private val acrossSample: List[Map[String, CellValue]] =
+    List.tabulate(49)(i => Map("a" -> CellValue.I64(i.toLong))) ++ List(
+      Map("b|" -> CellValue.Str("x,|y")),
+      Map("b|" -> CellValue.Str("longer")),
+      Map("a"  -> CellValue.I64(7L), "c" -> CellValue.Str("dropped"))
+    )
+
+  "RowStreamWriter sampled formats" should "write CSV rows with the sampled columns" in {
+    val (out, stderr) = runWithStderr(OutputFormat.CSV, acrossSample)
+    out shouldBe
+      (List("a,b|") ++ List.tabulate(49)(i => s"$i,") ++ List(",\"x,|y\"", ",longer", "7,"))
+        .map(_ + "\r\n")
+        .mkString
+    stderr should include("CSV output drops columns first seen after the 50-row sample window: c.")
+  }
+
+  it should "write table rows with the sampled columns and widths" in {
+    val (out, stderr) = runWithStderr(OutputFormat.Table, acrossSample)
+    val rows          = List.tabulate(49)(i => f"│$i%-5d│null │")
+    out.linesIterator.toList shouldBe
+      List("┌─────┬─────┐", "│a    │b|   │", "├─────┼─────┤") ++ rows ++
+      List("│null │x,|y │", "│null │lo...│", "│7    │null │", "└─────┴─────┘")
+    stderr should include(
+      "table output drops columns first seen after the 50-row sample window: c."
+    )
+  }
+
+  it should "write Markdown rows with the sampled columns" in {
+    val (out, stderr) = runWithStderr(OutputFormat.Markdown, acrossSample)
+    out.linesIterator.toList shouldBe
+      List("| a | b\\| |", "| --- | --- |") ++ List.tabulate(49)(i => s"| $i | null |") ++
+      List("| null | x,\\|y |", "| null | longer |", "| 7 | null |")
+    stderr should include(
+      "markdown output drops columns first seen after the 50-row sample window: c."
+    )
+  }
+
+  // A row without columns has no widths, so no closing border is drawn.
+  it should "write rows without columns as empty lines" in {
+    val rows = List(Map.empty[String, CellValue])
+    run(OutputFormat.CSV, rows) shouldBe "\r\n\r\n"
+    run(OutputFormat.Table, rows).linesIterator.toList shouldBe List("┌┐", "││", "├┤", "││")
+    run(OutputFormat.Markdown, rows).linesIterator.toList shouldBe List("|  |", "|  |", "|  |")
+  }
+
   // ── Pretty (delegates to NDJSON) ─────────────────────────────────────────────
 
   "RowStreamWriter Pretty" should "emit one JSON object per line (same as NDJSON)" in {

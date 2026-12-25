@@ -3,59 +3,68 @@ package io.github.yusukensanta.parqueteer.cli
 import io.github.yusukensanta.parqueteer.core.services.{ParquetService, StatsAssertion}
 import io.github.yusukensanta.parqueteer.core.models.*
 import io.github.yusukensanta.parqueteer.core.formatters.TableFormatter
+import io.circe.Json
 import CommandSupport.*
 import MultiFileReport.*
 
 /** Handlers for the metadata commands: info, validate, schema, schema diff, stats, count. */
 private[cli] object InspectCommands:
 
-  // Shared by executeInfo/executeInfoMulti so the two rendering paths can't
-  // silently drift apart (JSON vs table branch, metadata/schema/row-group
-  // sections) the way they used to when each had its own copy.
-  private[cli] def formatInfoText(
-      file: ParquetFile,
+  /**
+   * Runs a read-only command over the file, or every file of the glob, at
+   * `path`: one file prints its bare report, several go through
+   * [[MultiFileReport.runMultiFileReport]]. `errorPrefix` introduces the error
+   * of a single file, or of a path that cannot be resolved.
+   */
+  private def inspect[A](
+      service: ParquetService,
+      path: String,
       format: OutputFormat,
-      verbose: Boolean
-  ): String = format match
-    case OutputFormat.JSON => CliOutputFormatter.formatInfoJson(file, verbose)
-    case _                 =>
-      val metaOut = file.metadata match
-        case Some(metadata) => new TableFormatter().formatMetadata(metadata)
-        case None           => "No metadata information available"
-      val schemaOut = file.schema.fold("") { s =>
-        s"\nRows:        ${s.totalRowCount}\n" +
-          s"Row Groups:  ${s.rowGroupCount}\n" +
-          s"Columns:     ${s.columns.size}"
-      }
-      val verboseOut =
-        if verbose && file.rowGroups.nonEmpty then
-          "\n\n" + CliOutputFormatter.formatRowGroupsTable(file.rowGroups)
-        else ""
-      metaOut + schemaOut + verboseOut
+      errorPrefix: String,
+      globalOptions: GlobalOptions
+  )(
+      fetch: String => Either[ParqueteerError, A]
+  )(toJson: A => Json, toTable: A => String): Int =
+    withResolvedPaths(service, path, errorPrefix, globalOptions)(
+      one =>
+        fetch(one) match
+          case Left(error)  => reportError(errorPrefix, globalOptions)(error)
+          case Right(value) =>
+            if !globalOptions.quiet then
+              println(format match
+                case OutputFormat.JSON => toJson(value).spaces2
+                case _                 => toTable(value))
+            0
+      ,
+      paths => runMultiFileReport(paths, format, globalOptions)(fetch)(toJson, toTable)
+    )
+
+  private[cli] def formatInfoTable(file: ParquetFile, verbose: Boolean): String =
+    val metaOut = file.metadata match
+      case Some(metadata) => new TableFormatter().formatMetadata(metadata)
+      case None           => "No metadata information available"
+    val schemaOut = file.schema.fold("") { s =>
+      s"\nRows:        ${s.totalRowCount}\n" +
+        s"Row Groups:  ${s.rowGroupCount}\n" +
+        s"Columns:     ${s.columns.size}"
+    }
+    val verboseOut =
+      if verbose && file.rowGroups.nonEmpty then
+        "\n\n" + CliOutputFormatter.formatRowGroupsTable(file.rowGroups)
+      else ""
+    metaOut + schemaOut + verboseOut
 
   private[cli] def executeInfo(
       service: ParquetService,
       cmd: InfoCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{filePath, format, verbose}
-    service.getFileInfo(filePath) match
-      case Right(file) =>
-        if !globalOptions.quiet then println(formatInfoText(file, format, verbose))
-        0
-      case Left(error) =>
-        reportError("Failed to get file info", globalOptions)(error)
-
-  private[cli] def executeInfoMulti(
-      service: ParquetService,
-      paths: List[String],
-      cmd: InfoCommand,
-      globalOptions: GlobalOptions
-  ): Int =
-    import cmd.{format, verbose}
-    runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getFileInfo(path).map(file => (formatInfoText(file, format, verbose), 0))
-    }
+    inspect(service, cmd.filePath, cmd.format, "Failed to get file info", globalOptions)(
+      service.getFileInfo
+    )(
+      CliOutputFormatter.formatInfoJson(_, cmd.verbose),
+      formatInfoTable(_, cmd.verbose)
+    )
 
   // validate's --verbose schema summary. Returns "" when there's no schema to
   // show (missing file info, or the file legitimately has none).
@@ -166,8 +175,8 @@ private[cli] object InspectCommands:
         validateExitCode(checks)
 
   /**
-   * One `==> path <==` block per file, laid out like `runMultiFileReport`'s
-   * table mode. Under `-q` only files with a failed check get a block.
+   * One `==> path <==` block per file. Under `-q` only files with a failed
+   * check get a block.
    */
   private[cli] def executeValidateMulti(
       service: ParquetService,
@@ -178,23 +187,14 @@ private[cli] object InspectCommands:
     val quiet   = globalOptions.quiet
     val results =
       fetchBounded(paths, globalOptions.fileParallelism)(path => validateOne(service, path, cmd))
-    results.foldLeft(false) { case (printedAny, (path, result)) =>
-      val hasFailure = result.exists(_.exists {
-        case _: Failed => true
-        case _         => false
-      })
-      val show = !quiet || hasFailure
-      if show then
-        if printedAny then println()
-        println(s"==> $path <==")
-      result match
-        case Left(error)   => printError(path, error)
-        case Right(checks) => printChecks(checks, quiet)(notRun => printError(path, notRun.error))
-      printedAny || show
+    def hasFailure(checks: List[ValidateCheck]): Boolean = checks.exists {
+      case _: Failed => true
+      case _         => false
+    }
+    printBlocks(results, show = !quiet || _.exists(hasFailure)) { (path, checks) =>
+      printChecks(checks, quiet)(notRun => printError(path, notRun.error))
     }
     exitCodeOf(results.map(_._2.fold(_.exitCode, validateExitCode)))
-
-  end executeValidateMulti
 
   // One ✓/✗ line per assertion, with the value the footer actually holds.
   // The detail quotes footer statistics, so it is sanitized like the stats
@@ -216,18 +216,11 @@ private[cli] object InspectCommands:
       s"✗ Schema of $path does not match $contract\n" +
         CliOutputFormatter.formatSchemaDiffTable(contract, path, diff)
 
-  private[cli] def formatSchemaText(
-      file: ParquetFile,
-      format: OutputFormat,
-      detail: Boolean = false
-  ): String =
-    format match
-      case OutputFormat.JSON => CliOutputFormatter.formatSchemaJson(file)
-      case _                 =>
-        file.schema match
-          case Some(schema) if detail => new TableFormatter().formatSchemaDetail(schema)
-          case Some(schema)           => new TableFormatter().formatSchema(schema)
-          case None                   => "No schema information available"
+  private[cli] def formatSchemaTable(file: ParquetFile, detail: Boolean = false): String =
+    file.schema match
+      case Some(schema) if detail => new TableFormatter().formatSchemaDetail(schema)
+      case Some(schema)           => new TableFormatter().formatSchema(schema)
+      case None                   => "No schema information available"
 
   private[cli] def executeSchemaInfo(
       service: ParquetService,
@@ -240,23 +233,9 @@ private[cli] object InspectCommands:
       )
       2
     else
-      service.getFileInfo(cmd.filePath) match
-        case Left(error) =>
-          reportError("Failed to read schema", globalOptions)(error)
-        case Right(file) =>
-          if !globalOptions.quiet then println(formatSchemaText(file, cmd.format, cmd.detail))
-          0
-
-  private[cli] def executeSchemaInfoMulti(
-      service: ParquetService,
-      paths: List[String],
-      format: OutputFormat,
-      detail: Boolean,
-      globalOptions: GlobalOptions
-  ): Int =
-    runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getFileInfo(path).map(file => (formatSchemaText(file, format, detail), 0))
-    }
+      inspect(service, cmd.filePath, cmd.format, "Failed to read schema", globalOptions)(
+        service.getFileInfo
+      )(CliOutputFormatter.formatSchemaJson, formatSchemaTable(_, cmd.detail))
 
   private[cli] def executeSchemaDiff(
       service: ParquetService,
@@ -281,95 +260,30 @@ private[cli] object InspectCommands:
               )
         if diff.identical then 0 else 1
 
-  private[cli] def formatStatsText(stats: FileStats, format: OutputFormat): String =
-    format match
-      case OutputFormat.JSON => CliOutputFormatter.formatStatsJson(stats)
-      case _                 => CliOutputFormatter.formatStatsTable(stats)
-
   private[cli] def executeStats(
       service: ParquetService,
       cmd: StatsCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{filePath, format}
-    service.getStats(filePath) match
-      case Right(stats) =>
-        if !globalOptions.quiet then println(formatStatsText(stats, format))
-        0
-      case Left(error) =>
-        reportError("Failed to get stats", globalOptions)(error)
-
-  private[cli] def executeStatsMulti(
-      service: ParquetService,
-      paths: List[String],
-      cmd: StatsCommand,
-      globalOptions: GlobalOptions
-  ): Int =
-    import cmd.format
-    runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getStats(path).map(stats => (formatStatsText(stats, format), 0))
-    }
-
-  private[cli] def formatMetadataText(report: ParquetMetadataReport, format: OutputFormat): String =
-    format match
-      case OutputFormat.JSON => MetadataFormatter.formatJson(report)
-      case _                 => MetadataFormatter.formatTable(report)
+    inspect(service, cmd.filePath, cmd.format, "Failed to get stats", globalOptions)(
+      service.getStats
+    )(CliOutputFormatter.formatStatsJson, CliOutputFormatter.formatStatsTable)
 
   private[cli] def executeMetadata(
       service: ParquetService,
       cmd: MetadataCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{filePath, format, options}
-    service.getDetailedMetadata(filePath, options) match
-      case Right(report) =>
-        if !globalOptions.quiet then println(formatMetadataText(report, format))
-        0
-      case Left(error) =>
-        reportError("Failed to read metadata", globalOptions)(error)
-
-  private[cli] def executeMetadataMulti(
-      service: ParquetService,
-      paths: List[String],
-      cmd: MetadataCommand,
-      globalOptions: GlobalOptions
-  ): Int =
-    import cmd.{format, options}
-    runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getDetailedMetadata(path, options).map(r => (formatMetadataText(r, format), 0))
-    }
-
-  private[cli] def formatCountText(count: Long, format: OutputFormat): String =
-    format match
-      case OutputFormat.JSON => CliOutputFormatter.formatCountJson(count)
-      case _                 => count.toString
+    inspect(service, cmd.filePath, cmd.format, "Failed to read metadata", globalOptions)(
+      service.getDetailedMetadata(_, cmd.options)
+    )(MetadataFormatter.formatJson, MetadataFormatter.formatTable)
 
   private[cli] def executeCount(
       service: ParquetService,
       cmd: CountCommand,
       globalOptions: GlobalOptions
   ): Int =
-    import cmd.{filePath, format}
-    service.getFileInfo(filePath) match
-      case Right(file) =>
-        if !globalOptions.quiet then
-          val count = file.schema.fold(0L)(_.totalRowCount)
-          println(formatCountText(count, format))
-        0
-      case Left(error) =>
-        reportError("Failed to count rows", globalOptions)(error)
-
-  private[cli] def executeCountMulti(
-      service: ParquetService,
-      paths: List[String],
-      cmd: CountCommand,
-      globalOptions: GlobalOptions
-  ): Int =
-    import cmd.format
-    runMultiFileReport(paths, format, globalOptions) { path =>
-      service.getFileInfo(path).map { file =>
-        val count = file.schema.fold(0L)(_.totalRowCount)
-        (formatCountText(count, format), 0)
-      }
-    }
+    inspect(service, cmd.filePath, cmd.format, "Failed to count rows", globalOptions)(
+      service.getFileInfo(_).map(_.schema.fold(0L)(_.totalRowCount))
+    )(CliOutputFormatter.formatCountJson, _.toString)
 end InspectCommands

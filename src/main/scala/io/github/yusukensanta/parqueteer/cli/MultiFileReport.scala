@@ -1,7 +1,7 @@
 package io.github.yusukensanta.parqueteer.cli
 
 import io.github.yusukensanta.parqueteer.core.models.*
-import io.circe.{parser, Json}
+import io.circe.Json
 import io.github.yusukensanta.parqueteer.core.util.{CredentialRedactor, DaemonThreadFactory}
 import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.concurrent.duration.Duration
@@ -12,69 +12,80 @@ import java.util.concurrent.Executors
 private[cli] object MultiFileReport:
 
   /**
-   * Runs `renderOne` once per matched path. `renderOne` returns the file's
-   * rendered text and its exit code (0 when the file passed). Table mode
-   * prints each file's text as its own `==> path <==` block; JSON mode
-   * re-parses each file's already-rendered JSON text into one combined array
-   * (a file that failed to read contributes an {path, status, error} element
+   * Runs `fetch` once per matched path and renders each result with `toJson`
+   * or `toTable`, inside the same bounded parallelism. Table mode prints each
+   * file's text as its own `==> path <==` block; JSON mode prints one array
+   * whose elements are the files' JSON objects with `path` and `status` added
+   * (a file that failed to read contributes a {path, status, error} element
    * instead).
    *
    * Per-file errors (a Left) always go to stderr with their path, with or
-   * without `-q`, like the single-file commands. Under `-q` stdout carries
-   * only the table blocks of files that failed their check (non-zero code).
+   * without `-q`, like the single-file commands. Under `-q` stdout stays empty.
    *
    * Exit code: see [[exitCodeOf]].
    */
-  private[cli] def runMultiFileReport(
+  private[cli] def runMultiFileReport[A](
       paths: List[String],
       format: OutputFormat,
       globalOptions: GlobalOptions
-  )(renderOne: String => Either[ParqueteerError, (String, Int)]): Int =
-    val results = fetchBounded(paths, globalOptions.fileParallelism)(renderOne)
+  )(
+      fetch: String => Either[ParqueteerError, A]
+  )(toJson: A => Json, toTable: A => String): Int =
+    val quiet = globalOptions.quiet
 
-    if format == OutputFormat.JSON then
-      if !globalOptions.quiet then
-        val elements = results.map {
-          case (path, Right((json, _))) =>
-            val parsed =
-              parser.parse(json).getOrElse(Json.fromString(json))
-            Json
-              .obj(
-                "path"   -> Json.fromString(path),
-                "status" -> Json.fromString("ok")
-              )
-              .deepMerge(parsed)
-          case (path, Left(error)) =>
-            Json.obj(
-              "path"   -> Json.fromString(path),
-              "status" -> Json.fromString("error"),
-              "error"  -> Json.fromString(CredentialRedactor.redact(error.userMessage))
-            )
-        }
-        println(Json.arr(elements*).spaces2)
-      results.foreach {
-        case (path, Left(error)) => printError(path, error)
-        case _                   => ()
-      }
-    else
-      // Errors go to stderr in input order, right after their block's
-      // header when there is one, so a terminal shows each under its file.
-      results.foldLeft(false) { case (printedAny, (path, result)) =>
-        val show = result match
-          case Right((_, code)) => !globalOptions.quiet || code != 0
-          case Left(_)          => !globalOptions.quiet
-        if show then
-          if printedAny then println()
-          println(s"==> $path <==")
-        result match
-          case Right((text, _)) => if show then println(text)
-          case Left(error)      => printError(path, error)
-        printedAny || show
-      }
-    end if
-    exitCodeOf(results.map(_._2.fold(_.exitCode, _._2)))
+    def fetchAll[B](render: A => B): List[(String, Either[ParqueteerError, B])] =
+      fetchBounded(paths, globalOptions.fileParallelism)(fetch(_).map(render))
+
+    val codes =
+      if format == OutputFormat.JSON then
+        val results = fetchAll(toJson)
+        if !quiet then println(Json.arr(results.map(jsonElement.tupled)*).spaces2)
+        results.foreach { case (path, result) => result.left.foreach(printError(path, _)) }
+        results.map(_._2.fold(_.exitCode, _ => 0))
+      else
+        val results = fetchAll(toTable)
+        printBlocks(results, show = _ => !quiet)((_, text) => if !quiet then println(text))
+        results.map(_._2.fold(_.exitCode, _ => 0))
+    exitCodeOf(codes)
 
   end runMultiFileReport
+
+  // deepMerge decides the key order of a successful element: the report's own
+  // keys come before `path` and `status`.
+  private def jsonElement(path: String, result: Either[ParqueteerError, Json]): Json =
+    result match
+      case Right(json) =>
+        Json
+          .obj("path" -> Json.fromString(path), "status" -> Json.fromString("ok"))
+          .deepMerge(json)
+      case Left(error) =>
+        Json.obj(
+          "path"   -> Json.fromString(path),
+          "status" -> Json.fromString("error"),
+          "error"  -> Json.fromString(CredentialRedactor.redact(error.userMessage))
+        )
+
+  /**
+   * Prints a `==> path <==` header, separated by blank lines, for each result
+   * that `show` accepts, followed by its body. `printBody` runs for every
+   * Right, shown or not, because a body may hold errors to report. Errors go
+   * to stderr in input order, right after their block's header when there is
+   * one, so a terminal shows each under its file.
+   */
+  private[cli] def printBlocks[A](
+      results: List[(String, Either[ParqueteerError, A])],
+      show: Either[ParqueteerError, A] => Boolean
+  )(printBody: (String, A) => Unit): Unit =
+    val _ = results.foldLeft(false) { case (printedAny, (path, result)) =>
+      val shown = show(result)
+      if shown then
+        if printedAny then println()
+        println(s"==> $path <==")
+      result match
+        case Right(value) => printBody(path, value)
+        case Left(error)  => printError(path, error)
+      printedAny || shown
+    }
 
   private[cli] def printError(path: String, error: ParqueteerError): Unit =
     System.err.println(CredentialRedactor.redact(s"Error: $path: ${error.userMessage}"))
