@@ -369,7 +369,7 @@ class CommandExecutorTest extends CliTestSupport:
         super.streamContent(file, config)(process)
     val service = new ParquetService(repo)
     val code    = CommandExecutor.execute(
-      ConvertCommand("/data/*.parquet", "/out.parquet"),
+      ConvertCommand("/data/*.parquet", "s3://b/o.parquet"),
       service,
       GlobalOptions(quiet = true)
     )
@@ -417,7 +417,7 @@ class CommandExecutorTest extends CliTestSupport:
       )
     run(ReadCommand("/data/*.parquet")) shouldBe 0
     run(ConvertCommand("/data/*.parquet", tmpOut.toString)) shouldBe 0
-    run(ConvertCommand("/data/*.parquet", "/out.parquet")) shouldBe 0
+    run(ConvertCommand("/data/*.parquet", "s3://b/o.parquet")) shouldBe 0
     run(MergeCommand(List("/data/*.parquet"), "s3://b/o.parquet")) shouldBe 0
   }
 
