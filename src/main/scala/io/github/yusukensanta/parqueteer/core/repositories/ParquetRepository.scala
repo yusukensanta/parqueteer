@@ -56,6 +56,17 @@ trait ParquetRepository:
   def validateWriteSchema(@scala.annotation.unused schema: ParquetSchema): Try[Unit] =
     scala.util.Success(())
 
+  /**
+   * Fails as a write would on the first of `rows` that does not fit `schema`,
+   * without touching storage. Defaults to accepting everything so test doubles
+   * needn't implement it.
+   */
+  def validateRows(
+      @scala.annotation.unused schema: ParquetSchema,
+      @scala.annotation.unused rows: Iterator[Map[String, CellValue]]
+  ): Try[Unit] =
+    scala.util.Success(())
+
   def validateFile(file: ParquetFile, deep: Boolean = false): Try[List[String]]
   def readSchemaFields(file: ParquetFile): Try[List[FieldSummary]]
   def deleteFile(location: StorageLocation): Try[Unit]

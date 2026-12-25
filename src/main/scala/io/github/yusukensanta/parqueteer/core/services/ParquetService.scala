@@ -195,6 +195,68 @@ class ParquetService(
       }
       .flatMap(streamWrite.writeNewOutput(_)(write))
 
+  // ── Checks for dry runs ──────────────────────────────────────────────────
+  //
+  // Each runs the checks of the write it is named after, in the same order and
+  // with the same errors, and neither creates nor deletes anything.
+
+  /** The checks of `mergeFiles`. */
+  def checkMergeFiles(
+      inputPaths: List[String],
+      outputPath: String,
+      schemaMode: SchemaMode,
+      fileParallelism: Int = 1
+  ): Either[ParqueteerError, Unit] =
+    merges.checkMergeFiles(inputPaths, outputPath, schemaMode, fileParallelism)
+
+  /** The checks of `convertParquetFile`. */
+  def checkConvertParquetFile(
+      inputPath: String,
+      outputPath: String,
+      conversionConfig: ConversionConfig
+  ): Either[ParqueteerError, Unit] =
+    merges.checkConvertParquetFile(inputPath, outputPath, conversionConfig)
+
+  /** The checks of `writeTextOutput`: the output must not exist. */
+  def checkTextOutput(outputPath: String): Either[ParqueteerError, Unit] =
+    parseLocation(outputPath).flatMap(streamWrite.refuseExistingOutput)
+
+  /** The checks of `streamWriteDataFile`; returns the input's first row. */
+  def checkStreamWriteDataFile(
+      inputPath: String,
+      inputFormat: InputFormat,
+      outputPath: String,
+      writeConfig: WriteConfig = WriteConfig(),
+      maxRows: Option[Long] = None,
+      explicitFields: Option[List[FieldSummary]] = None
+  ): Either[ParqueteerError, Option[Map[String, CellValue]]] =
+    rawWrites.checkStreamWriteDataFile(
+      inputPath,
+      inputFormat,
+      outputPath,
+      writeConfig,
+      maxRows,
+      explicitFields
+    )
+
+  /** The checks of `writeMultiRawToParquet`. */
+  def checkMultiRawToParquet(
+      paths: List[String],
+      inputFormat: InputFormat,
+      outputPath: String,
+      writeConfig: WriteConfig,
+      schemaMode: SchemaMode,
+      explicitFields: Option[List[FieldSummary]] = None
+  ): Either[ParqueteerError, Unit] =
+    rawWrites.checkMultiRawToParquet(
+      paths,
+      inputFormat,
+      outputPath,
+      writeConfig,
+      schemaMode,
+      explicitFields
+    )
+
   def getStats(path: String): Either[ParqueteerError, FileStats] =
     for
       location <- parseLocation(path)

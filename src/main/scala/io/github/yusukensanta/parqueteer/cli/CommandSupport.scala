@@ -68,6 +68,14 @@ private[cli] object CommandSupport:
       // This is still check-then-act (the real write can still fail after
       // this passes) — it's a fail-fast UX nicety, not a security boundary.
       if parent != null && java.nio.file.Files.exists(parent) &&
+        !java.nio.file.Files.isDirectory(parent)
+      then
+        Left(
+          ParqueteerError.IOError(
+            new java.io.IOException(s"Output parent is not a directory: $parent")
+          )
+        )
+      else if parent != null && java.nio.file.Files.exists(parent) &&
         !java.nio.file.Files.isWritable(parent)
       then
         Left(

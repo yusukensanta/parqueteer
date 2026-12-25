@@ -150,7 +150,7 @@ parqueteer write data.csv output.parquet --input-format csv --compression zstd
 # Writer tuning (also on convert and merge): smaller pages, no dictionary encoding
 parqueteer write data.json output.parquet --page-size 64KB --no-dictionary
 
-# Dry-run: validate input without writing
+# Dry-run (also on convert and merge): check the command without writing anything (see below)
 parqueteer write data.json output.parquet --dry-run
 
 # Explicit schema instead of inference (same contract format as validate --expect-schema)
@@ -159,6 +159,13 @@ parqueteer write events.ndjson out.parquet --input-format ndjson --schema contra
 # From stdin
 cat data.json | parqueteer write - output.parquet
 ```
+
+A dry run checks the format pair, the inputs, the `--schema` contract and that
+the output does not exist, and exits with the error it finds. It does not
+guarantee that the real run succeeds: CSV, NDJSON and LTSV files are read only up
+to their first row, parquet inputs are not read in full, and nothing is encoded
+or written, so later rows, damaged data, codec and page size settings, and
+problems creating the output can still make the real run fail.
 
 #### Nested JSON (STRUCT and LIST)
 

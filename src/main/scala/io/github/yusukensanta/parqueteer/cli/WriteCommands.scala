@@ -56,12 +56,61 @@ private[cli] object WriteCommands:
       s"$inputPath is parquet; --schema only applies when converting json/ndjson/csv/ltsv to parquet"
     )
 
-  // Shared by performConvert/executeConvertMulti: parquet → text conversions
-  // only ever target one of these three formats.
-  private[cli] def textOutputFormatFor(ext: String): OutputFormat = ext match
-    case "json"   => OutputFormat.JSON
-    case "ndjson" => OutputFormat.NDJSON
-    case _        => OutputFormat.CSV
+  /** How `convert` gets from its input format to its output format. */
+  private enum ConversionRoute:
+    case ParquetToParquet
+    case ParquetToText(format: OutputFormat)
+    case RawToParquet(format: InputFormat)
+
+  // The one place a format pair is accepted or refused, for real and dry
+  // runs, followed by the check of the output's directory. `unsupported` ends
+  // the error message for a refused pair.
+  private def conversionRoute(
+      inputPath: String,
+      outputPath: String,
+      unsupported: String
+  ): Either[ParqueteerError, ConversionRoute] =
+    val inputExt  = FileExtension.of(inputPath)
+    val outputExt = FileExtension.of(outputPath)
+    val route     = (inputExt, outputExt) match
+      case ("parquet", "parquet") => Right(ConversionRoute.ParquetToParquet)
+      case ("parquet", "json")    => Right(ConversionRoute.ParquetToText(OutputFormat.JSON))
+      case ("parquet", "ndjson")  => Right(ConversionRoute.ParquetToText(OutputFormat.NDJSON))
+      case ("parquet", "csv")     => Right(ConversionRoute.ParquetToText(OutputFormat.CSV))
+      case (InputFormat.FromName(format), "parquet") => Right(ConversionRoute.RawToParquet(format))
+      case _                                         =>
+        Left(
+          ParqueteerError.InvalidFormat(
+            inputPath,
+            s"Unsupported conversion: $inputExt → $outputExt$unsupported"
+          )
+        )
+    route.flatMap(r => checkOutputWritable(outputPath).map(_ => r))
+  end conversionRoute
+
+  private def singleRoute(inputPath: String, outputPath: String) =
+    conversionRoute(
+      inputPath,
+      outputPath,
+      ". Supported: parquet→parquet, parquet→json, parquet→ndjson, parquet→csv, json→parquet, ndjson→parquet, csv→parquet, ltsv→parquet"
+    )
+
+  private def multiRoute(inputPaths: List[String], outputPath: String) =
+    conversionRoute(inputPaths.head, outputPath, " for multiple matched files.")
+
+  // The checks StreamingOutput.withSafeTextOutput makes before it creates the
+  // output, in the same order.
+  private def checkTextOutput(
+      service: ParquetService,
+      outputPath: String
+  ): Either[ParqueteerError, Unit] =
+    if StorageLocationParser.hasCloudScheme(outputPath) then service.checkTextOutput(outputPath)
+    else
+      checkOutputWritable(outputPath).flatMap { _ =>
+        if java.nio.file.Files.exists(java.nio.file.Paths.get(outputPath)) then
+          Left(ParqueteerError.OutputExists(outputPath))
+        else Right(())
+      }
 
   private[cli] def executeWrite(
       service: ParquetService,
@@ -75,13 +124,19 @@ private[cli] object WriteCommands:
         reportError("Failed to write file", globalOptions)(err)
       case Right(fields) =>
         if dryRun then
-          service.readDataFile(inputPath, inputFormat, maxRows = Some(1L)) match
+          service.checkStreamWriteDataFile(
+            inputPath,
+            inputFormat,
+            outputPath,
+            writeConfig,
+            explicitFields = fields
+          ) match
             case Left(error) =>
-              reportError("Failed to read input file", globalOptions)(error)
-            case Right(rows) =>
+              reportError("Failed to write file", globalOptions)(error)
+            case Right(firstRow) =>
               val columns = fields
                 .map(_.map(_.name))
-                .getOrElse(rows.headOption.map(_.keys.toList).getOrElse(Nil))
+                .getOrElse(firstRow.map(_.keys.toList).getOrElse(Nil))
               DryRunReport(
                 s"write $outputPath",
                 List(
@@ -120,16 +175,26 @@ private[cli] object WriteCommands:
       case Left(err)     => reportError("Failed to write file", globalOptions)(err)
       case Right(fields) =>
         if dryRun then
-          DryRunReport(
-            s"write $outputPath",
-            field("Inputs", s"${inputPaths.size} files matched") ::
-              inputPaths.map(p => detail(s"  - $p")) :::
-              List(
-                schemaSource(schemaFile, fields),
-                field("Schema mode", schemaMode),
-                field("Compression", codec(compression))
-              )
-          ).print()
+          service.checkMultiRawToParquet(
+            inputPaths,
+            inputFormat,
+            outputPath,
+            writeConfig,
+            schemaMode,
+            fields
+          ) match
+            case Left(error) => reportError("Failed to write file", globalOptions)(error)
+            case Right(_)    =>
+              DryRunReport(
+                s"write $outputPath",
+                field("Inputs", s"${inputPaths.size} files matched") ::
+                  inputPaths.map(p => detail(s"  - $p")) :::
+                  List(
+                    schemaSource(schemaFile, fields),
+                    field("Schema mode", schemaMode),
+                    field("Compression", codec(compression))
+                  )
+              ).print()
         else
           val onProgress: (Int, Int, String) => Unit = (i, n, path) =>
             if !globalOptions.quiet then System.err.println(s"[$i/$n] Writing: $path")
@@ -174,7 +239,7 @@ private[cli] object WriteCommands:
             service,
             inputPath,
             outputPath,
-            compression,
+            conversionConfig,
             globalOptions,
             schemaFile,
             fields
@@ -194,45 +259,81 @@ private[cli] object WriteCommands:
       service: ParquetService,
       inputPath: String,
       outputPath: String,
-      compression: CompressionType,
+      conversionConfig: ConversionConfig,
       globalOptions: GlobalOptions,
       schemaFile: Option[String] = None,
       fields: Option[List[FieldSummary]] = None
   ): Int =
-    val inputExt = FileExtension.of(inputPath)
-    if inputExt == "parquet" then
-      service.getFileInfo(inputPath) match
-        case Left(error) =>
-          reportError("Failed to read input", globalOptions)(error)
-        case Right(file) =>
-          val sizeLine = file.metadata.toList.map(m =>
-            field("File size", CliOutputFormatter.formatBytesForDisplay(m.fileSize))
-          )
-          val schemaLines = file.schema.toList.flatMap { s =>
-            List(field("Rows", s.totalRowCount), field("Columns", s.columns.size)) ++
-              s.columns.headOption.map(c =>
-                field(
-                  "Compression",
-                  s"${c.compressionType.toLowerCase(Locale.ROOT)} → ${codec(compression)}"
-                )
-              )
-          }
-          DryRunReport(
-            s"convert $inputPath → $outputPath",
-            field("Input", inputPath) :: sizeLine ::: schemaLines
-          ).print()
-    else
-      DryRunReport(
-        s"convert $inputPath → $outputPath",
-        List(
-          field("Input format", inputExt),
-          schemaSource(schemaFile, fields),
-          field("Compression", s"${codec(compression)} (output)")
+    val compression = conversionConfig.writeConfig.compressionType
+    val inputExt    = FileExtension.of(inputPath)
+    val checked     = checkConvert(service, inputPath, outputPath, conversionConfig, fields)
+    // Only a parquet input has a footer to report on.
+    val footer =
+      if inputExt == "parquet" then
+        checked.flatMap(_ => service.getFileInfo(inputPath)).map(Some(_))
+      else checked.map(_ => None)
+    footer match
+      case Left(error) =>
+        reportError("Failed to convert file", globalOptions)(error)
+      case Right(Some(file)) =>
+        val sizeLine = file.metadata.toList.map(m =>
+          field("File size", CliOutputFormatter.formatBytesForDisplay(m.fileSize))
         )
-      ).print()
-    end if
+        val schemaLines = file.schema.toList.flatMap { s =>
+          List(field("Rows", s.totalRowCount), field("Columns", s.columns.size)) ++
+            s.columns.headOption.map(c =>
+              field(
+                "Compression",
+                s"${c.compressionType.toLowerCase(Locale.ROOT)} → ${codec(compression)}"
+              )
+            )
+        }
+        DryRunReport(
+          s"convert $inputPath → $outputPath",
+          field("Input", inputPath) :: sizeLine ::: schemaLines
+        ).print()
+      case Right(None) =>
+        DryRunReport(
+          s"convert $inputPath → $outputPath",
+          List(
+            field("Input format", inputExt),
+            schemaSource(schemaFile, fields),
+            field("Compression", s"${codec(compression)} (output)")
+          )
+        ).print()
+    end match
 
   end runConvertDryRun
+
+  // The checks of performConvert, in the same order, without writing.
+  private def checkConvert(
+      service: ParquetService,
+      inputPath: String,
+      outputPath: String,
+      conversionConfig: ConversionConfig,
+      fields: Option[List[FieldSummary]]
+  ): Either[ParqueteerError, Unit] =
+    singleRoute(inputPath, outputPath).flatMap {
+      case ConversionRoute.ParquetToText(_) =>
+        for
+          _ <- checkTextOutput(service, outputPath)
+          // Opens the input as the conversion does, for the same error.
+          _ <- service.streamRead(inputPath, ReadConfig(maxRows = Some(1L)))(_ => ())
+        yield ()
+      case ConversionRoute.ParquetToParquet =>
+        service.checkConvertParquetFile(inputPath, outputPath, conversionConfig)
+      case ConversionRoute.RawToParquet(format) =>
+        service
+          .checkStreamWriteDataFile(
+            inputPath,
+            format,
+            outputPath,
+            conversionConfig.writeConfig,
+            conversionConfig.maxRows,
+            fields
+          )
+          .map(_ => ())
+    }
 
   private[cli] def performConvert(
       service: ParquetService,
@@ -241,43 +342,28 @@ private[cli] object WriteCommands:
       conversionConfig: ConversionConfig,
       explicitFields: Option[List[FieldSummary]] = None
   ): Either[ParqueteerError, Unit] =
-    val inputExt  = FileExtension.of(inputPath)
-    val outputExt = FileExtension.of(outputPath)
-    (inputExt, outputExt) match
-      case ("parquet", _) if explicitFields.isDefined =>
-        Left(schemaNotApplicable(inputPath))
-      case ("parquet", ext @ ("json" | "ndjson" | "csv")) =>
-        val outFormat = textOutputFormatFor(ext)
-        convertParquetStreamed(
-          service,
-          inputPath,
-          outputPath,
-          outFormat,
-          conversionConfig
-        )
-      case ("parquet", "parquet") =>
-        service
-          .convertParquetFile(inputPath, outputPath, conversionConfig)
-          .map(_ => ())
-      case (InputFormat.FromName(inFormat), "parquet") =>
-        service
-          .streamWriteDataFile(
-            inputPath,
-            inFormat,
-            outputPath,
-            conversionConfig.writeConfig,
-            conversionConfig.maxRows,
-            explicitFields
-          )
-          .map(_ => ())
-      case _ =>
-        Left(
-          ParqueteerError.InvalidFormat(
-            inputPath,
-            s"Unsupported conversion: $inputExt → $outputExt. Supported: parquet→parquet, parquet→json, parquet→ndjson, parquet→csv, json→parquet, ndjson→parquet, csv→parquet, ltsv→parquet"
-          )
-        )
-    end match
+    if explicitFields.isDefined && FileExtension.of(inputPath) == "parquet" then
+      Left(schemaNotApplicable(inputPath))
+    else
+      singleRoute(inputPath, outputPath).flatMap {
+        case ConversionRoute.ParquetToText(format) =>
+          convertParquetStreamed(service, inputPath, outputPath, format, conversionConfig)
+        case ConversionRoute.ParquetToParquet =>
+          service
+            .convertParquetFile(inputPath, outputPath, conversionConfig)
+            .map(_ => ())
+        case ConversionRoute.RawToParquet(format) =>
+          service
+            .streamWriteDataFile(
+              inputPath,
+              format,
+              outputPath,
+              conversionConfig.writeConfig,
+              conversionConfig.maxRows,
+              explicitFields
+            )
+            .map(_ => ())
+      }
 
   end performConvert
 
@@ -303,7 +389,6 @@ private[cli] object WriteCommands:
   ): Int =
     import cmd.{outputPath, compression, maxRows, schemaMode, dryRun, schemaFile}
     val inputExt      = FileExtension.of(inputPaths.head)
-    val outputExt     = FileExtension.of(outputPath)
     val mismatchedExt = inputPaths.find(p => FileExtension.of(p) != inputExt)
     val fieldsOrError = mismatchedExt match
       case Some(badPath) =>
@@ -320,20 +405,45 @@ private[cli] object WriteCommands:
     fieldsOrError match
       case Left(error)   => reportError("Failed to convert file", globalOptions)(error)
       case Right(fields) =>
+        val writeConfig = writeConfigFor(compression, None, cmd.writer)
+        val route       = multiRoute(inputPaths, outputPath)
         if dryRun then
-          DryRunReport(
-            s"convert ${inputPaths.size} files → $outputPath",
-            List(
-              field("Input format", inputExt),
-              schemaSource(schemaFile, fields),
-              field("Schema mode", schemaMode),
-              field("Compression", s"${codec(compression)} (output)")
-            )
-          ).print()
+          route.flatMap {
+            case ConversionRoute.ParquetToParquet =>
+              service.checkMergeFiles(
+                inputPaths,
+                outputPath,
+                schemaMode,
+                globalOptions.fileParallelism
+              )
+            case ConversionRoute.ParquetToText(_) =>
+              service
+                .checkSchemaCompatibility(inputPaths, schemaMode, globalOptions.fileParallelism)
+                .flatMap(_ => checkTextOutput(service, outputPath))
+            case ConversionRoute.RawToParquet(format) =>
+              service.checkMultiRawToParquet(
+                inputPaths,
+                format,
+                outputPath,
+                writeConfig,
+                schemaMode,
+                fields
+              )
+          } match
+            case Left(error) => reportError("Failed to convert file", globalOptions)(error)
+            case Right(_)    =>
+              DryRunReport(
+                s"convert ${inputPaths.size} files → $outputPath",
+                List(
+                  field("Input format", inputExt),
+                  schemaSource(schemaFile, fields),
+                  field("Schema mode", schemaMode),
+                  field("Compression", s"${codec(compression)} (output)")
+                )
+              ).print()
         else
-          val writeConfig                           = writeConfigFor(compression, None, cmd.writer)
-          val result: Either[ParqueteerError, Long] = (inputExt, outputExt) match
-            case ("parquet", "parquet") =>
+          val result: Either[ParqueteerError, Long] = route.flatMap {
+            case ConversionRoute.ParquetToParquet =>
               val onProgress: (Int, Int, String) => Unit = (i, n, path) =>
                 if !globalOptions.quiet then System.err.println(s"[$i/$n] Converting: $path")
               service.mergeFiles(
@@ -344,34 +454,27 @@ private[cli] object WriteCommands:
                 onProgress,
                 globalOptions.fileParallelism
               )
-            case ("parquet", ext @ ("json" | "ndjson" | "csv")) =>
-              val outFormat = textOutputFormatFor(ext)
+            case ConversionRoute.ParquetToText(format) =>
               convertParquetMultiStreamed(
                 service,
                 inputPaths,
                 outputPath,
-                outFormat,
+                format,
                 schemaMode,
                 maxRows,
                 globalOptions.fileParallelism
               )
-            case (InputFormat.FromName(inFormat), "parquet") =>
+            case ConversionRoute.RawToParquet(format) =>
               service.writeMultiRawToParquet(
                 inputPaths,
-                inFormat,
+                format,
                 outputPath,
                 writeConfig,
                 schemaMode,
                 fileParallelism = globalOptions.fileParallelism,
                 explicitFields = fields
               )
-            case _ =>
-              Left(
-                ParqueteerError.InvalidFormat(
-                  inputPaths.head,
-                  s"Unsupported conversion: $inputExt → $outputExt for multiple matched files."
-                )
-              )
+          }
           result match
             case Right(count) =>
               if !globalOptions.quiet then
@@ -380,6 +483,7 @@ private[cli] object WriteCommands:
                 )
               0
             case Left(error) => reportError("Failed to convert file", globalOptions)(error)
+        end if
     end match
 
   end executeConvertMulti
@@ -428,13 +532,21 @@ private[cli] object WriteCommands:
         reportError("Failed to merge", globalOptions)(err)
       case Right(_) =>
         if dryRun then
-          executeMergeDryRun(
-            service,
+          service.checkMergeFiles(
             inputPaths,
             outputPath,
-            compression,
-            schemaMode
-          )
+            schemaMode,
+            globalOptions.fileParallelism
+          ) match
+            case Left(error) => reportError("Failed to merge", globalOptions)(error)
+            case Right(_)    =>
+              executeMergeDryRun(
+                service,
+                inputPaths,
+                outputPath,
+                compression,
+                schemaMode
+              )
         else
           val onProgress: (Int, Int, String) => Unit = (i, n, path) =>
             if !globalOptions.quiet then System.err.println(s"[$i/$n] Merging: $path")

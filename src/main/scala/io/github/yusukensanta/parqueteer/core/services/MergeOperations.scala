@@ -33,6 +33,38 @@ private[services] class MergeOperations(
       onProgress: (Int, Int, String) => Unit = (_, _, _) => (),
       fileParallelism: Int = 1
   ): Either[ParqueteerError, Long] =
+    planMerge(inputPaths, outputPath, schemaMode, fileParallelism).flatMap(
+      streamMerge(_, inputPaths, writeConfig, onProgress, fileParallelism)
+    )
+
+  /** Runs every check `mergeFiles` makes before it opens the output, and writes nothing. */
+  def checkMergeFiles(
+      inputPaths: List[String],
+      outputPath: String,
+      schemaMode: SchemaMode,
+      fileParallelism: Int
+  ): Either[ParqueteerError, Unit] =
+    planMerge(inputPaths, outputPath, schemaMode, fileParallelism).flatMap(plan =>
+      validateSchema(plan.schema)
+    )
+
+  // What a write needs once its inputs and output have passed every check.
+  private case class WritePlan(
+      inputLocations: Vector[StorageLocation],
+      outputLocation: StorageLocation,
+      schema: ParquetSchema
+  )
+
+  // The writer rejects a schema it can't write once it runs; a check has to ask.
+  private def validateSchema(schema: ParquetSchema): Either[ParqueteerError, Unit] =
+    repository.validateWriteSchema(schema).toParqueteerError
+
+  private def planMerge(
+      inputPaths: List[String],
+      outputPath: String,
+      schemaMode: SchemaMode,
+      fileParallelism: Int
+  ): Either[ParqueteerError, WritePlan] =
     if inputPaths.size < 2 then
       Left(
         ParqueteerError.UnsupportedOperation(
@@ -47,16 +79,26 @@ private[services] class MergeOperations(
         mergedFields   <- SchemaReconciler.reconcile(schemas, inputPaths, schemaMode)
         outputLocation <- parseLocation(outputPath)
         _              <- refuseExistingOutput(outputLocation)
-        count          <- streamMerge(
+        _              <- refuseUnmergeable(mergedFields)
+      yield
+        // compression controlled by WriteConfig, not ColumnInfo
+        WritePlan(
           inputLocations,
-          inputPaths,
-          mergedFields,
           outputLocation,
-          writeConfig,
-          onProgress,
-          fileParallelism
+          buildExplicitSchema(mergedFields, compressionCodec = "")
         )
-      yield count
+
+  private def refuseUnmergeable(fields: List[FieldSummary]): Either[ParqueteerError, Unit] =
+    val nestedFields = fields.filterNot(f => NestedType.isWritable(f.dataType))
+    if nestedFields.isEmpty then Right(())
+    else
+      Left(
+        ParqueteerError.UnsupportedOperation(
+          "merge",
+          s"Cannot merge files containing MAP or other non-STRUCT/LIST nested columns: ${nestedFields.map(_.name).mkString(", ")}. " +
+            "Flatten them before merging."
+        )
+      )
 
   def checkSchemaCompatibility(
       paths: List[String],
@@ -89,47 +131,33 @@ private[services] class MergeOperations(
    * rows written on success.
    */
   private def streamMerge(
-      inputLocations: Vector[StorageLocation],
+      plan: WritePlan,
       inputPaths: List[String],
-      mergedFields: List[FieldSummary],
-      outputLocation: StorageLocation,
       writeConfig: WriteConfig,
       onProgress: (Int, Int, String) => Unit,
       fileParallelism: Int
   ): Either[ParqueteerError, Long] =
-    val nestedFields = mergedFields.filterNot(f => NestedType.isWritable(f.dataType))
-    if nestedFields.nonEmpty then
-      Left(
-        ParqueteerError.UnsupportedOperation(
-          "merge",
-          s"Cannot merge files containing MAP or other non-STRUCT/LIST nested columns: ${nestedFields.map(_.name).mkString(", ")}. " +
-            "Flatten them before merging."
-        )
-      )
-    else
-      // compression controlled by WriteConfig, not ColumnInfo
-      val explicitSchema = buildExplicitSchema(mergedFields, compressionCodec = "")
-      val columns        = new RowColumns(mergedFields.map(_.name).toArray)
-      val writeResult    = repository
-        .writeContentStream(outputLocation, explicitSchema, writeConfig) { write =>
-          // Up to `fileParallelism` input files are fetched concurrently
-          // ahead of `write`, each buffered through a bounded queue — see
-          // RowPipeline. Output row order still matches inputLocations order
-          // regardless of which file's cloud fetch happens to finish first.
-          val pipelineResult = RowPipeline.run(
-            inputLocations.zipWithIndex.toList,
-            fileParallelism
-          ) { case ((loc, i), sink) =>
-            onProgress(i + 1, inputLocations.size, inputPaths(i))
-            repository
-              .streamContent(ParquetFile(loc), ReadConfig())(row => sink(columns.project(row)))
-              .toEither
-          }(write)
-          abortOnReadError(pipelineResult.toTry)
-        }
+    import plan.{inputLocations, outputLocation, schema}
+    val columns     = new RowColumns(schema.columns.map(_.name).toArray)
+    val writeResult = repository
+      .writeContentStream(outputLocation, schema, writeConfig) { write =>
+        // Up to `fileParallelism` input files are fetched concurrently
+        // ahead of `write`, each buffered through a bounded queue — see
+        // RowPipeline. Output row order still matches inputLocations order
+        // regardless of which file's cloud fetch happens to finish first.
+        val pipelineResult = RowPipeline.run(
+          inputLocations.zipWithIndex.toList,
+          fileParallelism
+        ) { case ((loc, i), sink) =>
+          onProgress(i + 1, inputLocations.size, inputPaths(i))
+          repository
+            .streamContent(ParquetFile(loc), ReadConfig())(row => sink(columns.project(row)))
+            .toEither
+        }(write)
+        abortOnReadError(pipelineResult.toTry)
+      }
 
-      handleStreamWriteResult(writeResult)
-    end if
+    handleStreamWriteResult(writeResult)
 
   end streamMerge
 
@@ -143,6 +171,37 @@ private[services] class MergeOperations(
       outputPath: String,
       conversionConfig: ConversionConfig
   ): Either[ParqueteerError, Long] =
+    planConvert(inputPath, outputPath, conversionConfig).flatMap { plan =>
+      val writeResult = repository.writeContentStream(
+        plan.outputLocation,
+        plan.schema,
+        conversionConfig.writeConfig
+      ) { write =>
+        val readResult = repository
+          .streamContent(
+            ParquetFile(plan.inputLocations.head),
+            ReadConfig(maxRows = conversionConfig.maxRows)
+          )(write)
+        abortOnReadError(readResult)
+      }
+      handleStreamWriteResult(writeResult)
+    }
+
+  /** Runs every check `convertParquetFile` makes before it opens the output, and writes nothing. */
+  def checkConvertParquetFile(
+      inputPath: String,
+      outputPath: String,
+      conversionConfig: ConversionConfig
+  ): Either[ParqueteerError, Unit] =
+    planConvert(inputPath, outputPath, conversionConfig).flatMap(plan =>
+      validateSchema(plan.schema)
+    )
+
+  private def planConvert(
+      inputPath: String,
+      outputPath: String,
+      conversionConfig: ConversionConfig
+  ): Either[ParqueteerError, WritePlan] =
     for
       inputLocation  <- parseLocation(inputPath)
       outputLocation <- parseLocation(outputPath)
@@ -150,22 +209,9 @@ private[services] class MergeOperations(
       schemaFields   <- repository
         .readSchemaFields(ParquetFile(inputLocation))
         .toParqueteerError
-      explicitSchema = buildExplicitSchema(
-        schemaFields,
-        conversionConfig.writeConfig.compressionType.codecName
-      )
-      writeResult = repository.writeContentStream(
-        outputLocation,
-        explicitSchema,
-        conversionConfig.writeConfig
-      ) { write =>
-        val readResult = repository
-          .streamContent(
-            ParquetFile(inputLocation),
-            ReadConfig(maxRows = conversionConfig.maxRows)
-          )(write)
-        abortOnReadError(readResult)
-      }
-      count <- handleStreamWriteResult(writeResult)
-    yield count
+    yield WritePlan(
+      Vector(inputLocation),
+      outputLocation,
+      buildExplicitSchema(schemaFields, conversionConfig.writeConfig.compressionType.codecName)
+    )
 end MergeOperations

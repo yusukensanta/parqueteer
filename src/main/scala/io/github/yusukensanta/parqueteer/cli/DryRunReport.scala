@@ -18,7 +18,7 @@ final private[cli] case class DryRunReport(action: String, lines: List[DryRunRep
     }
     (s"Dry run: would $action" :: body).mkString("\n")
 
-  /** Prints the report to stdout; a dry run always exits 0. */
+  /** Prints the report to stdout and returns 0: a dry run gets here once every check passed. */
   def print(): Int =
     println(render)
     0
