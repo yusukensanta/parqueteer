@@ -3,6 +3,7 @@ package io.github.yusukensanta.parqueteer.core.filters
 import com.github.mjakubowski84.parquet4s.{Col, ColumnPath, Filter, ValueCodecConfiguration}
 import io.github.yusukensanta.parqueteer.core.models.{CellValue, ParqueteerError}
 import org.apache.parquet.filter2.predicate.{FilterApi, FilterPredicate}
+import org.apache.parquet.filter2.predicate.Operators.{Column, SupportsEqNotEq}
 import org.apache.parquet.io.api.Binary
 import org.apache.parquet.schema.{LogicalTypeAnnotation, MessageType}
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
@@ -79,8 +80,9 @@ private class FilterParserImpl(schema: Option[MessageType]):
     Set("AND", "OR", "NOT", "BETWEEN", "IN", "IS", "NULL", "TRUE", "FALSE")
 
   // How an error message names a token: as the user wrote it, never the enum's toString.
-  // A string literal is shown in double quotes, sanitized because it may hold control
-  // characters; the end of input is not a token the user wrote, so it is not quoted.
+  // A string literal is shown in double quotes, however it was written, and sanitized because
+  // it may hold control characters; the end of input is not a token the user wrote, so it is
+  // not quoted.
   private def describe(t: Token): String = t match
     case Token.Kw(name)   => s"'$name'"
     case Token.Id(name)   => s"'${CellValue.sanitizeInline(name)}'"
@@ -131,6 +133,24 @@ private class FilterParserImpl(schema: Option[MessageType]):
               s"Unterminated string literal starting at position $start in filter expression"
             )
           i += 1
+          buf += Token.Str(sb.toString)
+        // As in SQL: '' is a quote and nothing else is special, so a backslash is itself.
+        case '\'' =>
+          val start  = i
+          val sb     = new StringBuilder
+          var closed = false
+          i += 1
+          while i < n && !closed do
+            if input(i) != '\'' then
+              sb.append(input(i)); i += 1
+            else if i + 1 < n && input(i + 1) == '\'' then
+              sb.append('\''); i += 2
+            else
+              closed = true; i += 1
+          if !closed then
+            throw new IllegalArgumentException(
+              s"Unterminated string literal starting at position $start in filter expression — write a quote inside single quotes as ''"
+            )
           buf += Token.Str(sb.toString)
         case '!' if i + 1 < n && input(i + 1) == '=' =>
           buf += Token.Op("!="); i += 2
@@ -433,7 +453,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
               case Token.Str(e) => advance(); Right(Some(e))
               case other        =>
                 Left(
-                  s"Filter parse error: ESCAPE in $op on column '$col' takes a double-quoted character, got ${describe(other)}"
+                  s"Filter parse error: ESCAPE in $op on column '$col' takes a quoted character, got ${describe(other)}"
                 )
           case _ => Right(None)
         for
@@ -446,7 +466,7 @@ private class FilterParserImpl(schema: Option[MessageType]):
         yield buildLikeFilter(col, p, negated)
       case other =>
         Left(
-          s"Filter parse error: $op on column '$col' takes a double-quoted string pattern, got ${describe(other)}"
+          s"Filter parse error: $op on column '$col' takes a quoted string pattern, got ${describe(other)}"
         )
   end parseLike
 
@@ -778,9 +798,12 @@ private class FilterParserImpl(schema: Option[MessageType]):
     if strings.length == values.length && strings.nonEmpty && typedStringColumn(col) then
       buildTemporalIn(col, strings)
     else if typed != Right(None) then typed.map(_.get.in(numbers))
-    else if strings.length == values.length then Right(c.in(strings))
-    else if longs.length == values.length then Right(c.in(longs))
-    else if numbers.length == values.length then Right(c.in(numbers.map(_.doubleValue)))
+    else if strings.length == values.length then
+      Right(nonNullAnd(FilterApi.binaryColumn(col), c.in(strings)))
+    else if longs.length == values.length then
+      Right(nonNullAnd(FilterApi.longColumn(col), c.in(longs)))
+    else if numbers.length == values.length then
+      Right(nonNullAnd(FilterApi.doubleColumn(col), c.in(numbers.map(_.doubleValue))))
     else if booleans.length == values.length then
       Right(booleans.distinct.map(b => c === b).reduce(_ || _))
     else
@@ -789,6 +812,18 @@ private class FilterParserImpl(schema: Option[MessageType]):
       )
 
   end buildIn
+
+  // Adds the null test that NumericColumn's IN has: without it NOT ( IN ) loses nulls, because parquet-mr
+  // drops a row group whose dictionary is all in the list, nulls or not. column is typed as the literals
+  // are, not as the schema says, so a literal of the wrong type still gets parquet-mr's type error.
+  private def nonNullAnd[T <: Comparable[T]](
+      column: Column[T] & SupportsEqNotEq,
+      in: Filter
+  ): Filter =
+    val notNull = new Filter:
+      def toPredicate(vcc: ValueCodecConfiguration): FilterPredicate =
+        FilterApi.notEq(column, null.asInstanceOf[T])
+    notNull && in
 
   // IN on a DATE or TIMESTAMP column: each literal converts as in an ordered comparison.
   // A timestamp literal finer than the column's unit can match no value and is dropped.
@@ -801,8 +836,8 @@ private class FilterParserImpl(schema: Option[MessageType]):
       .map { lits =>
         val days  = lits.collect { case OrderedLiteral.Day(d) => d }
         val times = lits.collect { case OrderedLiteral.Time(v, true) => v }
-        if days.nonEmpty then c.in(days)
-        else if times.nonEmpty then c.in(times)
+        if days.nonEmpty then nonNullAnd(FilterApi.intColumn(col), c.in(days))
+        else if times.nonEmpty then nonNullAnd(FilterApi.longColumn(col), c.in(times))
         else neverMatches(col)
       }
 

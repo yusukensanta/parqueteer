@@ -121,7 +121,7 @@ class FilterParserLikeTest extends AnyFlatSpec with Matchers:
     for pattern <- List("5", "1.5", "true", "NULL", "") do
       val msg = error(s"name LIKE $pattern")
       msg should include("'name'")
-      msg should include("double-quoted string pattern")
+      msg should include("takes a quoted string pattern")
     FilterParser.parse("name LIKE 5").left.toOption.get.message should include("'name'")
   }
 
