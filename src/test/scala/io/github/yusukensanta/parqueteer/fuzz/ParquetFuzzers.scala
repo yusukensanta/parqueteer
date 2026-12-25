@@ -44,10 +44,15 @@ private[fuzz] object ParquetMetadataFuzzing:
   /**
    * Loads the Hadoop and parquet classes before the first input. Jazzer calls
    * `fuzzerInitialize` outside the per-input time limit, which loading and
-   * instrumenting them can exceed.
+   * instrumenting them can exceed. The samples can hang too, so it has a limit of
+   * its own, short enough for ClusterFuzzLite to reproduce the failure within 30 s.
    */
   def warmUp(): Unit =
-    ParquetSamples.files.foreach((_, parquet) => withFile(parquet)(read))
+    TimeLimit.run(WarmUpTimeLimit)(
+      ParquetSamples.files.foreach((_, parquet) => withFile(parquet)(read))
+    )
+
+  private val WarmUpTimeLimit = 20.seconds
 
   def readMetadata(parquet: Array[Byte]): Unit =
     if !OversizedLists.in(parquet) then
