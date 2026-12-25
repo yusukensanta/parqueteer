@@ -4,223 +4,11 @@ import io.github.yusukensanta.parqueteer.core.models.CellValue
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.github.mjakubowski84.parquet4s.{
-  BinaryValue,
-  BooleanValue,
-  DateTimeValue,
-  DecimalValue,
-  DoubleValue,
-  FloatValue,
-  IntValue,
-  ListParquetRecord,
-  LongValue,
-  NullValue,
-  RowParquetRecord,
-  TimestampFormat
-}
 import org.apache.parquet.io.api.Binary
-import org.apache.parquet.schema.{MessageType, MessageTypeParser}
+import org.apache.parquet.schema.MessageTypeParser
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
 
 class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
-
-  // ── decodeValue ──────────────────────────────────────────────────────────
-
-  "ParquetRecordDecoder.decodeValue" should "return CellValue.Null for NullValue" in {
-    ParquetRecordDecoder.decodeValue(NullValue) shouldBe CellValue.Null
-  }
-
-  it should "decode BooleanValue true" in {
-    ParquetRecordDecoder.decodeValue(BooleanValue(true)) shouldBe CellValue
-      .Bool(true)
-  }
-
-  it should "decode BooleanValue false" in {
-    ParquetRecordDecoder.decodeValue(BooleanValue(false)) shouldBe CellValue
-      .Bool(false)
-  }
-
-  it should "decode IntValue" in {
-    ParquetRecordDecoder.decodeValue(IntValue(42)) shouldBe CellValue.I32(42)
-  }
-
-  it should "decode negative IntValue" in {
-    ParquetRecordDecoder.decodeValue(IntValue(-100)) shouldBe CellValue.I32(
-      -100
-    )
-  }
-
-  it should "decode LongValue" in {
-    ParquetRecordDecoder.decodeValue(
-      LongValue(123456789012345L)
-    ) shouldBe CellValue.I64(123456789012345L)
-  }
-
-  it should "decode FloatValue" in {
-    ParquetRecordDecoder.decodeValue(FloatValue(3.14f)) match
-      case CellValue.F32(f) => f shouldBe 3.14f +- 0.001f
-      case v                => fail(s"Expected CellValue.F32, got $v")
-  }
-
-  it should "decode DoubleValue" in {
-    ParquetRecordDecoder.decodeValue(DoubleValue(2.718281828)) match
-      case CellValue.F64(d) => d shouldBe 2.718281828 +- 1e-9
-      case v                => fail(s"Expected CellValue.F64, got $v")
-  }
-
-  it should "decode BinaryValue as UTF-8 string" in {
-    val binary = Binary.fromString("hello world")
-    ParquetRecordDecoder.decodeValue(BinaryValue(binary)) shouldBe CellValue
-      .Str("hello world")
-  }
-
-  it should "decode BinaryValue with empty string" in {
-    val binary = Binary.fromString("")
-    ParquetRecordDecoder.decodeValue(BinaryValue(binary)) shouldBe CellValue
-      .Str("")
-  }
-
-  it should "decode DateTimeValue as raw Long (applyTemporalTransformer handles unit conversion)" in {
-    val epochMillis = 0L
-    val result      = ParquetRecordDecoder.decodeValue(
-      DateTimeValue(epochMillis, TimestampFormat.Int64Millis)
-    )
-    result shouldBe CellValue.I64(0L)
-  }
-
-  it should "decode DateTimeValue for a known timestamp as raw Long" in {
-    val ts     = java.time.Instant.parse("2024-06-01T12:00:00Z")
-    val result = ParquetRecordDecoder.decodeValue(
-      DateTimeValue(ts.toEpochMilli, TimestampFormat.Int64Millis)
-    )
-    result shouldBe CellValue.I64(ts.toEpochMilli)
-  }
-
-  it should "decode DecimalValue as BigDecimal (long format)" in {
-    // DecimalFormat.longFormat(scale, precision, rescaleOnRead)
-    val fmt =
-      com.github.mjakubowski84.parquet4s.DecimalFormat.longFormat(2, 10, false)
-    val bigInt = new java.math.BigInteger("12345")
-    val result = ParquetRecordDecoder.decodeValue(DecimalValue(bigInt, fmt))
-    // scale=2 → 12345 becomes 123.45
-    result shouldBe CellValue.Dec(
-      scala.math.BigDecimal(new java.math.BigDecimal(bigInt, 2))
-    )
-  }
-
-  it should "decode DecimalValue with zero amount" in {
-    val fmt =
-      com.github.mjakubowski84.parquet4s.DecimalFormat.longFormat(2, 10, false)
-    val bigInt = java.math.BigInteger.ZERO
-    val result = ParquetRecordDecoder.decodeValue(DecimalValue(bigInt, fmt))
-    result shouldBe CellValue.Dec(
-      scala.math.BigDecimal(new java.math.BigDecimal(bigInt, 2))
-    )
-  }
-
-  // ── applyTemporalTransformer ──────────────────────────────────────────────
-
-  "ParquetRecordDecoder.applyTemporalTransformer" should "convert INT32 DATE field from epoch-day Int to LocalDate" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 dob (DATE);
-        |}""".stripMargin
-    )
-    // epoch day 0 = 1970-01-01
-    val row    = Map[String, CellValue]("dob" -> CellValue.I32(0))
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result("dob") shouldBe CellValue.Date(java.time.LocalDate.of(1970, 1, 1))
-  }
-
-  it should "convert a known epoch day to correct LocalDate" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 birth (DATE);
-        |}""".stripMargin
-    )
-    val epochDay = java.time.LocalDate.of(1990, 6, 15).toEpochDay.toInt
-    val row      = Map[String, CellValue]("birth" -> CellValue.I32(epochDay))
-    val result   = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result("birth") shouldBe CellValue.Date(java.time.LocalDate.of(1990, 6, 15))
-  }
-
-  it should "leave non-DATE fields unchanged" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int64 id;
-        |  optional binary name (UTF8);
-        |}""".stripMargin
-    )
-    val row = Map[String, CellValue](
-      "id"   -> CellValue.I64(42L),
-      "name" -> CellValue.Str("Alice")
-    )
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result shouldBe row
-  }
-
-  it should "leave a DATE field unchanged when value is not CellValue.I32" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 dob (DATE);
-        |}""".stripMargin
-    )
-    // value is already a Str (already post-processed or unexpected type)
-    val row    = Map[String, CellValue]("dob" -> CellValue.Str("2001-12-01"))
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result shouldBe row
-  }
-
-  it should "handle a row with no fields matching schema" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 dob (DATE);
-        |}""".stripMargin
-    )
-    val row    = Map.empty[String, CellValue]
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result shouldBe Map.empty[String, CellValue]
-  }
-
-  it should "process multiple DATE fields independently" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 start_date (DATE);
-        |  optional int32 end_date (DATE);
-        |}""".stripMargin
-    )
-    val startDay = java.time.LocalDate.of(2020, 1, 1).toEpochDay.toInt
-    val endDay   = java.time.LocalDate.of(2020, 12, 31).toEpochDay.toInt
-    val row      = Map[String, CellValue](
-      "start_date" -> CellValue.I32(startDay),
-      "end_date"   -> CellValue.I32(endDay)
-    )
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result("start_date") shouldBe CellValue.Date(
-      java.time.LocalDate.of(2020, 1, 1)
-    )
-    result("end_date") shouldBe CellValue.Date(
-      java.time.LocalDate.of(2020, 12, 31)
-    )
-  }
 
   // ── decodeGroup ──────────────────────────────────────────────────────────
 
@@ -337,38 +125,6 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     result("tags") shouldBe CellValue.Null
   }
 
-  it should "convert negative TIMESTAMP_MICROS correctly (pre-epoch timestamp)" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      "message root { optional int64 ts (TIMESTAMP_MICROS); }"
-    )
-    // -1 microsecond = 1 microsecond before epoch = 1969-12-31T23:59:59.999999Z
-    val row    = Map[String, CellValue]("ts" -> CellValue.I64(-1L))
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    result("ts") shouldBe CellValue.Ts(
-      java.time.Instant.EPOCH.minus(1L, java.time.temporal.ChronoUnit.MICROS)
-    )
-  }
-
-  it should "convert extreme negative TIMESTAMP_MICROS without arithmetic overflow" in {
-    val schema: MessageType = MessageTypeParser.parseMessageType(
-      "message root { optional int64 ts (TIMESTAMP_MICROS); }"
-    )
-    val micros = Long.MinValue / 2
-    val row    = Map[String, CellValue]("ts" -> CellValue.I64(micros))
-    val result = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    val expectedInstant = java.time.Instant.ofEpochSecond(
-      Math.floorDiv(micros, 1_000_000L),
-      Math.floorMod(micros, 1_000_000L) * 1000L
-    )
-    result("ts") shouldBe CellValue.Ts(expectedInstant)
-  }
-
   it should "convert TIMESTAMP_MICROS in decodeGroup (positive)" in {
     val schema = MessageTypeParser.parseMessageType(
       "message root { required int64 ts (TIMESTAMP_MICROS); }"
@@ -390,6 +146,20 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val result = ParquetRecordDecoder.decodeGroup(group, schema)
     result("ts") shouldBe CellValue.Ts(
       java.time.Instant.EPOCH.minus(1L, java.time.temporal.ChronoUnit.MICROS)
+    )
+  }
+
+  it should "convert extreme negative TIMESTAMP_MICROS without arithmetic overflow" in {
+    val schema = MessageTypeParser.parseMessageType(
+      "message root { optional int64 ts (TIMESTAMP_MICROS); }"
+    )
+    val micros = Long.MinValue / 2
+    val group  = new SimpleGroupFactory(schema).newGroup().append("ts", micros)
+    ParquetRecordDecoder.decodeGroup(group, schema)("ts") shouldBe CellValue.Ts(
+      java.time.Instant.ofEpochSecond(
+        Math.floorDiv(micros, 1_000_000L),
+        Math.floorMod(micros, 1_000_000L) * 1000L
+      )
     )
   }
 
@@ -440,95 +210,6 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     val group  = new SimpleGroupFactory(schema).newGroup()
     val result = ParquetRecordDecoder.decodeGroup(group, schema)
     result.keys.toList shouldBe List("z", "a", "m")
-  }
-
-  // ── buildTemporalTransformer / applyTemporalTransformer ───────────────────
-
-  "ParquetRecordDecoder.buildTemporalTransformer" should "return empty map for schema with no temporal annotations" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { required int32 age; required binary name (UTF8); }"
-    )
-    ParquetRecordDecoder.buildTemporalTransformer(schema) shouldBe Map.empty
-  }
-
-  it should "return DATE transformer for DATE-annotated INT32 column" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { optional int32 dob (DATE); }"
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    transformer.keySet shouldBe Set("dob")
-    transformer("dob")(CellValue.I32(0)) shouldBe CellValue.Date(
-      java.time.LocalDate.of(1970, 1, 1)
-    )
-  }
-
-  it should "return MILLIS transformer for TIMESTAMP_MILLIS INT64 column" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { optional int64 ts (TIMESTAMP_MILLIS); }"
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    transformer.keySet shouldBe Set("ts")
-    transformer("ts")(CellValue.I64(0L)) shouldBe CellValue.Ts(
-      java.time.Instant.EPOCH
-    )
-  }
-
-  it should "return MICROS transformer for TIMESTAMP_MICROS INT64 column" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { optional int64 ts (TIMESTAMP_MICROS); }"
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    transformer.keySet shouldBe Set("ts")
-    val micros = 1_000_000L
-    transformer("ts")(CellValue.I64(micros)) shouldBe CellValue.Ts(
-      java.time.Instant.ofEpochSecond(1L)
-    )
-  }
-
-  it should "include all temporal columns in the transformer map" in {
-    val schema = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 d (DATE);
-        |  optional int64 ts_ms (TIMESTAMP_MILLIS);
-        |  optional int64 ts_us (TIMESTAMP_MICROS);
-        |  optional int64 plain_id;
-        |}""".stripMargin
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    transformer.keySet shouldBe Set("d", "ts_ms", "ts_us")
-  }
-
-  "ParquetRecordDecoder.applyTemporalTransformer" should "return row unchanged when transformer is empty" in {
-    val row = Map[String, CellValue]("age" -> CellValue.I32(30))
-    ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      Map.empty
-    ) shouldBe row
-  }
-
-  it should "transform matching fields and leave others unchanged" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { optional int32 dob (DATE); optional int64 id; }"
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    val row         = Map[String, CellValue](
-      "dob" -> CellValue.I32(0),
-      "id"  -> CellValue.I64(42L)
-    )
-    val result = ParquetRecordDecoder.applyTemporalTransformer(row, transformer)
-    result("dob") shouldBe CellValue.Date(java.time.LocalDate.of(1970, 1, 1))
-    result("id") shouldBe CellValue.I64(42L)
-  }
-
-  it should "leave a field unchanged when value type does not match the transformer expectation" in {
-    val schema = MessageTypeParser.parseMessageType(
-      "message root { optional int32 dob (DATE); }"
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    val row         =
-      Map[String, CellValue]("dob" -> CellValue.Str("already-processed"))
-    val result = ParquetRecordDecoder.applyTemporalTransformer(row, transformer)
-    result("dob") shouldBe CellValue.Str("already-processed")
   }
 
   // ── decodeGroup: INT96 and FIXED_LEN_BYTE_ARRAY ─────────────────────────
@@ -584,31 +265,6 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     result("fba") match
       case CellValue.Bytes(b) => b.toSeq shouldBe bytes.toSeq
       case other              => fail(s"Expected CellValue.Bytes, got $other")
-  }
-
-  it should "produce the same result as applyTemporalTransformer" in {
-    val schema = MessageTypeParser.parseMessageType(
-      """message root {
-        |  optional int32 d (DATE);
-        |  optional int64 ts (TIMESTAMP_MILLIS);
-        |  optional int64 id;
-        |}""".stripMargin
-    )
-    val row = Map[String, CellValue](
-      "d"  -> CellValue.I32(18_262),
-      "ts" -> CellValue.I64(1_704_067_200_000L),
-      "id" -> CellValue.I64(99L)
-    )
-    val viaTransformer = ParquetRecordDecoder.applyTemporalTransformer(
-      row,
-      ParquetRecordDecoder.buildTemporalTransformer(schema)
-    )
-    val viaLegacy =
-      ParquetRecordDecoder.applyTemporalTransformer(
-        row,
-        ParquetRecordDecoder.buildTemporalTransformer(schema)
-      )
-    viaTransformer shouldBe viaLegacy
   }
 
   // ── decodeGroup: LIST fields ──────────────────────────────────────────────
@@ -727,7 +383,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     ParquetRecordDecoder.decodeGroup(group, schema)("attrs") shouldBe CellValue.Null
   }
 
-  // ── INT96 decoding (shared helper + schema detection) ─────────────────────
+  // ── INT96 decoding ─────────────────────────────────────────────────────
 
   "ParquetRecordDecoder.decodeInt96Binary" should "decode INT96 bytes to CellValue.Ts with nanosecond precision" in {
     // 2024-06-10T12:00:00Z: nanos-of-day = 12*3600*1e9, julian-day = 2440588 + epochDay
@@ -759,42 +415,6 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     )
   }
 
-  "ParquetRecordDecoder.int96FieldsFor" should "return INT96 field names" in {
-    import org.apache.parquet.schema.{MessageType, PrimitiveType}
-    import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
-    import org.apache.parquet.schema.Type.Repetition
-    val schema = new MessageType(
-      "root",
-      new PrimitiveType(Repetition.OPTIONAL, PrimitiveTypeName.INT96, "ts"),
-      new PrimitiveType(Repetition.OPTIONAL, PrimitiveTypeName.BINARY, "name")
-    )
-    ParquetRecordDecoder.int96FieldsFor(schema) shouldBe Set("ts")
-  }
-
-  it should "return empty set when no INT96 fields present" in {
-    import org.apache.parquet.schema.{MessageType, PrimitiveType}
-    import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
-    import org.apache.parquet.schema.Type.Repetition
-    val schema = new MessageType(
-      "root",
-      new PrimitiveType(Repetition.REQUIRED, PrimitiveTypeName.INT64, "id")
-    )
-    ParquetRecordDecoder.int96FieldsFor(schema) shouldBe Set.empty
-  }
-
-  "ParquetRecordDecoder.buildTemporalTransformer" should "not include INT96 fields (decoded at convert time)" in {
-    import org.apache.parquet.schema.{MessageType, PrimitiveType}
-    import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
-    import org.apache.parquet.schema.Type.Repetition
-    val schema = new MessageType(
-      "root",
-      new PrimitiveType(Repetition.OPTIONAL, PrimitiveTypeName.INT96, "ts")
-    )
-    val transformer = ParquetRecordDecoder.buildTemporalTransformer(schema)
-    transformer shouldNot contain key "ts"
-  }
-
-  // ── L-D: decodeInt96Binary overflow emits Null instead of wrong timestamp ──
   "ParquetRecordDecoder.decodeInt96Binary" should "return Null when Julian-day arithmetic overflows" in {
     // Craft a 12-byte INT96 with julianDay so large that julianDay * 86400e9 overflows Long.
     // julianDay = Int.MaxValue gives a value far beyond Long range.
@@ -818,78 +438,6 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     ParquetRecordDecoder.decodeInt96Binary(buf.array()) shouldBe a[CellValue.Ts]
   }
 
-  // ── M-parallel: ListParquetRecord alignment ──────────────────────────────
-
-  "ParquetRecordDecoder.decodeValue" should "take first element of ListParquetRecord (matches parallel decodeGroup behaviour)" in {
-    val list = ListParquetRecord(IntValue(42), IntValue(99))
-    ParquetRecordDecoder.decodeValue(list) shouldBe CellValue.I32(42)
-  }
-
-  it should "return Null for an empty ListParquetRecord" in {
-    ParquetRecordDecoder.decodeValue(
-      ListParquetRecord.Empty
-    ) shouldBe CellValue.Null
-  }
-
-  it should "recursively decode the first element of a nested ListParquetRecord" in {
-    val inner = ListParquetRecord(LongValue(1000L))
-    val outer = ListParquetRecord(inner)
-    ParquetRecordDecoder.decodeValue(outer) shouldBe CellValue.I64(1000L)
-  }
-
-  it should "still return first element when ListParquetRecord has multiple values (multi-value drop is expected)" in {
-    // The first element is returned regardless of list size; the logger emits a one-time warning.
-    val list = ListParquetRecord(IntValue(1), IntValue(2), IntValue(3))
-    ParquetRecordDecoder.decodeValue(list) shouldBe CellValue.I32(1)
-  }
-
-  // ── convertRecordToMapWithSchema: ListParquetRecord handling ─────────────
-  // This is the production code path (readContent/streamContent call this variant).
-
-  "ParquetRecordDecoder.convertRecordToMapWithSchema" should "return first element of multi-value ListParquetRecord" in {
-    val record =
-      RowParquetRecord("score" -> ListParquetRecord(IntValue(42), IntValue(99)))
-    val result = ParquetRecordDecoder.convertRecordToMapWithSchema(
-      record,
-      Set.empty,
-      Set.empty
-    )
-    result("score") shouldBe CellValue.I32(42)
-  }
-
-  it should "return Null for empty ListParquetRecord" in {
-    val record = RowParquetRecord("score" -> ListParquetRecord.Empty)
-    val result = ParquetRecordDecoder.convertRecordToMapWithSchema(
-      record,
-      Set.empty,
-      Set.empty
-    )
-    result("score") shouldBe CellValue.Null
-  }
-
-  it should "return single-element ListParquetRecord value without warning" in {
-    val record = RowParquetRecord("n" -> ListParquetRecord(LongValue(7L)))
-    val result = ParquetRecordDecoder.convertRecordToMapWithSchema(
-      record,
-      Set.empty,
-      Set.empty
-    )
-    result("n") shouldBe CellValue.I64(7L)
-  }
-
-  it should "decode non-list columns normally alongside ListParquetRecord columns" in {
-    val record = RowParquetRecord(
-      "id"    -> LongValue(1L),
-      "flags" -> ListParquetRecord(IntValue(10), IntValue(20))
-    )
-    val result = ParquetRecordDecoder.convertRecordToMapWithSchema(
-      record,
-      Set.empty,
-      Set.empty
-    )
-    result("id") shouldBe CellValue.I64(1L)
-    result("flags") shouldBe CellValue.I32(10)
-  }
   // ── footer strings in warnings (CLAUDE.md rule 6) ─────────────────────────
 
   "ParquetRecordDecoder warnings" should "sanitize a footer column name and cause before they reach a terminal" in {
@@ -924,7 +472,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     finally writer.close()
     val name = schema.getType(1).getName
     name shouldBe hostile
-    // Both decoders reach the warning for this column, and read it as Null.
+    // Both read paths reach the warning for this column, and read it as Null.
     val repo = new HadoopParquetRepository()
     List(1, 4).foreach { parallelism =>
       repo
@@ -940,6 +488,7 @@ class ParquetRecordDecoderTest extends AnyFlatSpec with Matchers:
     }
     val messages = List(
       ParquetRecordDecoder.undecodableMessage(name),
+      ParquetRecordDecoder.repeatedMessage(name, 3),
       ParquetRecordDecoder.groupLayoutMessage(name, s"bad group $hostile"),
       ParquetRecordDecoder.groupLayoutMessage(name, null)
     )
