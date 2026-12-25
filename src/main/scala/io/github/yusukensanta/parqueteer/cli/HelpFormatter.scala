@@ -1,11 +1,12 @@
 package io.github.yusukensanta.parqueteer.cli
 
-import CliSpec.OptSpec
+import CliSpec.{CmdSpec, OptSpec}
 
 /**
  * Per-command help. The prose (summary, usage, arguments, examples) is written
- * here; every OPTIONS section is rendered from the parser via CliSpec, so a
- * flag can't be added to the parser and forgotten in its help.
+ * here; every OPTIONS section and the top-level command list are rendered from
+ * the parser via CliSpec, so a flag or command can't be added to the parser and
+ * forgotten in the help.
  */
 object HelpFormatter:
 
@@ -335,30 +336,31 @@ ${optionsSection("config")}
        |  parqueteer config --validate
        |""".stripMargin
 
+  private val InspectionCommands =
+    List("info", "schema", "schema diff", "stats", "metadata", "count")
+  private val DataCommands = List("read", "write", "convert", "merge", "validate")
+
+  private def renderCommands(commands: List[CmdSpec]): String =
+    commands.map(c => wrap(s"  ${c.path.padTo(17, ' ')}", c.text, indent = 19)).mkString("\n")
+
   def topLevelHelp(): String =
+    val inspection = InspectionCommands.flatMap(CliSpec.command)
+    val data       = DataCommands.flatMap(CliSpec.command)
+    // Whatever is in no other group, so that a new command can't be left out.
+    val other = CliSpec.commands.filterNot(c => (inspection ++ data).contains(c))
     s"""parqueteer ${io.github.yusukensanta.parqueteer.BuildInfo.version} - A modern CLI toolkit for Apache Parquet files
        |
        |USAGE:
        |  parqueteer [OPTIONS] <COMMAND>
        |
        |INSPECTION COMMANDS:
-       |  info             File metadata (size, dates, writer version, compression ratio)
-       |  schema           Column structure (names, types, nullability, compression)
-       |  schema diff      Compare column structures of two parquet files
-       |  stats            Column statistics (min, max, null count) from row group metadata
-       |  metadata         Full footer metadata (key-value pairs, row groups, column chunks)
-       |  count            Total row count from footer metadata (no data scan)
+${renderCommands(inspection)}
        |
        |DATA COMMANDS:
-       |  read             Display parquet file content
-       |  write            Create parquet file from input data
-       |  convert          Convert between parquet and other formats
-       |  merge            Combine multiple parquet files into one
-       |  validate         Verify parquet file integrity
+${renderCommands(data)}
        |
        |OTHER:
-       |  config           Show or validate configuration
-       |  completions      Generate shell completion scripts
+${renderCommands(other)}
        |
        |GLOBAL OPTIONS:
 ${renderOptions(CliSpec.globalOptions)}
@@ -373,4 +375,5 @@ ${renderOptions(CliSpec.globalOptions)}
        |  parqueteer stats data.parquet
        |  parqueteer schema diff old.parquet new.parquet
        |""".stripMargin
+  end topLevelHelp
 end HelpFormatter
