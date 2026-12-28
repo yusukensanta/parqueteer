@@ -22,7 +22,7 @@ jobs:
 
       - name: Run Scala Steward
         # scala-steward-org/scala-steward-action@v2.97.0
-        uses: scala-steward-org/scala-steward-action@3e5cae868160200afda12b57c150e56cede989ab
+        uses: scala-steward-org/scala-steward-action@65488ff3663eccd31904d6e6a829f01fd761e1c6
         with:
           # Authenticate as a GitHub App instead of a personal token: PRs opened
           # with the default GITHUB_TOKEN do not trigger the CI workflows, and an
